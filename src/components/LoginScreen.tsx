@@ -1,0 +1,230 @@
+import React, { useState } from 'react';
+import { Eye, EyeOff, Lock, Mail, X, AlertCircle, Loader2 } from 'lucide-react';
+import { signInWithGoogle } from '../lib/firebase.ts';
+import { CircuitSvgOverlay, RobotLogo } from './CircuitBackdrop.tsx';
+
+interface LoginScreenProps {
+  onSignedIn?: () => void;
+}
+
+export function LoginScreen({ onSignedIn }: LoginScreenProps) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState<'google' | 'microsoft' | null>(null);
+  const [toastError, setToastError] = useState<string | null>(null);
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setToastError(null);
+    setSubmitting(true);
+    // Simulate credential check matching hoctiep.com UX, guiding user to active Google SSO
+    setTimeout(() => {
+      setSubmitting(false);
+      setToastError(
+        'Mật khẩu hoặc email không chính xác. Vui lòng sử dụng đăng nhập bằng Google bên dưới.',
+      );
+    }, 450);
+  };
+
+  const handleGoogleLogin = async () => {
+    setToastError(null);
+    setOauthLoading('google');
+    try {
+      await signInWithGoogle();
+      onSignedIn?.();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message.includes('popup-closed')
+          ? 'Bạn đã đóng cửa sổ đăng nhập Google.'
+          : 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.';
+      setToastError(msg);
+    } finally {
+      setOauthLoading(null);
+    }
+  };
+
+  const handleMicrosoftLogin = () => {
+    setToastError(
+      'Đăng nhập Microsoft SSO chưa được kích hoạt trên môi trường này. Vui lòng đăng nhập bằng Google.',
+    );
+  };
+
+  return (
+    <div className="circuit-canvas relative flex min-h-screen w-full overflow-hidden">
+      <CircuitSvgOverlay showCenterEmblem />
+
+      {/* Dismissible top error toast matching the original platform */}
+      {toastError && (
+        <div
+          role="alert"
+          className="fixed left-1/2 top-5 z-50 flex w-full max-w-md -translate-x-1/2 items-start gap-3 rounded-xl border border-red-200 bg-white px-4 py-3.5 text-sm text-slate-800 shadow-xl"
+        >
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-500" />
+          <div className="flex-1 leading-snug">{toastError}</div>
+          <button
+            type="button"
+            onClick={() => setToastError(null)}
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            aria-label="Đóng thông báo"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Left 60% branded visual canvas */}
+      <div className="relative z-10 hidden flex-col justify-between p-12 text-white lg:flex lg:w-[58%]">
+        <div className="flex items-center gap-3">
+          <RobotLogo size={42} />
+          <span className="text-lg font-bold tracking-wide text-white">AI TRỢ GIẢNG</span>
+        </div>
+
+        <div className="max-w-lg pb-12">
+          <h1 className="text-4xl font-bold leading-tight tracking-tight text-white [text-wrap:balance]">
+            Nền tảng học tập cá nhân hóa cùng AI Trợ giảng
+          </h1>
+          <p className="mt-4 text-base leading-relaxed text-blue-100/85">
+            Chuyển hóa học liệu giảng dạy thành bài giảng tương tác có giọng đọc AI, hỏi đáp trực
+            tiếp theo từng slide, ngân hàng bài tập thông minh và báo cáo giám sát tiến độ lớp học.
+          </p>
+        </div>
+      </div>
+
+      {/* Right 40% translucent auth card */}
+      <div className="relative z-10 flex w-full items-center justify-center p-6 lg:w-[42%] lg:p-10">
+        <div className="w-full max-w-[440px] rounded-2xl border border-blue-300/25 bg-[#23499E]/75 p-8 shadow-2xl backdrop-blur-md">
+          <div className="flex flex-col items-center text-center">
+            <RobotLogo size={72} />
+            <h2 className="mt-4 text-2xl font-bold tracking-wide text-white">AI TRỢ GIẢNG</h2>
+            <p className="mt-1 text-sm text-blue-100/85">
+              Trải nghiệm cá nhân hóa học tập với AI
+            </p>
+          </div>
+
+          <form onSubmit={handleFormSubmit} className="mt-7 space-y-4">
+            <div>
+              <label htmlFor="login-email" className="mb-1.5 block text-sm font-medium text-blue-50">
+                Email
+              </label>
+              <div className="relative">
+                <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="login-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Nhập địa chỉ email của bạn"
+                  className="h-11 w-full rounded-lg border border-transparent bg-white pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/40"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="login-password"
+                className="mb-1.5 block text-sm font-medium text-blue-50"
+              >
+                Mật khẩu
+              </label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu của bạn"
+                  className="h-11 w-full rounded-lg border border-transparent bg-white pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#2563EB] to-[#6366F1] text-sm font-semibold text-white shadow-md transition-opacity hover:opacity-95 disabled:opacity-70"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Đang đăng nhập...
+                </>
+              ) : (
+                'Đăng nhập'
+              )}
+            </button>
+          </form>
+
+          {/* Divider */}
+          <div className="my-6 flex items-center gap-3">
+            <div className="h-px flex-1 bg-blue-300/30" />
+            <span className="rounded bg-white/95 px-3 py-1 text-xs font-medium text-slate-600">
+              Hoặc đăng nhập với
+            </span>
+            <div className="h-px flex-1 bg-blue-300/30" />
+          </div>
+
+          {/* OAuth buttons */}
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={handleMicrosoftLogin}
+              className="flex h-11 items-center justify-center gap-2.5 rounded-lg bg-white px-4 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
+            >
+              <svg className="h-4 w-4" viewBox="0 0 21 21" aria-hidden="true">
+                <rect x="1" y="1" width="9" height="9" fill="#F25022" />
+                <rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+                <rect x="1" y="11" width="9" height="9" fill="#00A4EF" />
+                <rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+              </svg>
+              <span>Microsoft</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={oauthLoading !== null}
+              className="flex h-11 items-center justify-center gap-2.5 rounded-lg bg-white px-4 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:opacity-70"
+            >
+              {oauthLoading === 'google' ? (
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+              ) : (
+                <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  />
+                </svg>
+              )}
+              <span>Google</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

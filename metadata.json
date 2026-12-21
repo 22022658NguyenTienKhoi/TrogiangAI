@@ -1,0 +1,6 @@
+{
+  "name": "TRỢ GIẢNG AI",
+  "description": "Nền tảng học tập cá nhân hóa và Trợ giảng AI tích hợp bài giảng slide tương tác, hỏi đáp AI theo ngữ cảnh, bài tập trắc nghiệm, quản lý điểm số và phân tích học tập.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

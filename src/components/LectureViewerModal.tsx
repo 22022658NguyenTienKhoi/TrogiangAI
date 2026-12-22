@@ -7,10 +7,13 @@ import {
   Menu,
   MessageSquare,
   Pause,
+  Pencil,
   Play,
+  Plus,
   RefreshCw,
   Send,
   Settings,
+  Trash2,
   Video,
   Volume2,
   X,
@@ -25,6 +28,7 @@ import {
   FEEDBACK_REASONS,
   type LectureSlideItem,
   type QuizQuestion,
+  type SlidePayload,
   type UserRole,
 } from '../types/lms.ts';
 
@@ -32,6 +36,7 @@ interface LectureViewerModalProps {
   assistant: AssistantItemSummary;
   classes: ClassItem[];
   userRole: UserRole;
+  autoTrack?: boolean;
   onClose: () => void;
   onLoadClassStudents: (classId: number) => Promise<ClassStudent[]>;
 }
@@ -47,6 +52,7 @@ export function LectureViewerModal({
   assistant,
   classes,
   userRole,
+  autoTrack = true,
   onClose,
   onLoadClassStudents,
 }: LectureViewerModalProps) {
@@ -91,12 +97,13 @@ export function LectureViewerModal({
   // Cold-Call modal (Hỏi trên lớp)
   const [coldCallOpen, setColdCallOpen] = useState(false);
   const [coldCallQIdx, setColdCallQIdx] = useState(0);
-  const [selectedClassId, setSelectedClassId] = useState<number>(classes[0]?.id ?? 1);
+  const [selectedClassId, setSelectedClassId] = useState<number>(classes[0]?.id ?? 0);
   const [classStudents, setClassStudents] = useState<ClassStudent[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('all');
   const [coldCallDuration, setColdCallDuration] = useState(20);
   const [coldCallAuto, setColdCallAuto] = useState(false);
   const [coldCallCountdown, setColdCallCountdown] = useState<number | null>(null);
+  const [coldCallSessionId, setColdCallSessionId] = useState<number | null>(null);
   const [coldCallResult, setColdCallResult] = useState<{
     correctOption: string;
     explanation: string;
@@ -105,6 +112,27 @@ export function LectureViewerModal({
     optionCounts: Record<'A' | 'B' | 'C' | 'D', number>;
   } | null>(null);
   const [assigningColdCall, setAssigningColdCall] = useState(false);
+
+  // Slide CRUD state (for Instructor/Admin)
+  const [slideEditorOpen, setSlideEditorOpen] = useState(false);
+  const [editingSlide, setEditingSlide] = useState<LectureSlideItem | null>(null);
+  const [slideTitle, setSlideTitle] = useState('');
+  const [slideLabel, setSlideLabel] = useState('');
+  const [slideType, setSlideType] = useState<'slide' | 'video'>('slide');
+  const [slideTheme, setSlideTheme] = useState<NonNullable<SlidePayload['theme']>>('objectives');
+  const [slideHeadline, setSlideHeadline] = useState('');
+  const [slideSubtitle, setSlideSubtitle] = useState('');
+  const [slideKicker, setSlideKicker] = useState('');
+  const [slideBulletsText, setSlideBulletsText] = useState('');
+  const [slideHighlightBox, setSlideHighlightBox] = useState('');
+  const [slideCodeSnippet, setSlideCodeSnippet] = useState('');
+  const [slideTranscript, setSlideTranscript] = useState('');
+  const [slideDuration, setSlideDuration] = useState(25);
+  const [savingSlide, setSavingSlide] = useState(false);
+  const [slideEditorError, setSlideEditorError] = useState<string | null>(null);
+  const [deletingSlideOpen, setDeletingSlideOpen] = useState(false);
+  const [deletingSlideBusy, setDeletingSlideBusy] = useState(false);
+  const [clearingChat, setClearingChat] = useState(false);
 
   const currentItem = items[currentIdx] ?? null;
   const isInstructor = userRole === 'instructor' || userRole === 'admin';
@@ -144,15 +172,17 @@ export function LectureViewerModal({
     setVideoPlaying(false);
     setVideoTimeSec(0);
 
-    // Save progress silently
-    void authFetch(`/api/items/${currentItem.id}/progress`, {
-      method: 'POST',
-      body: JSON.stringify({ assistantId: assistant.id }),
-    }).then(() => {
-      setItems((prev) =>
-        prev.map((it) => (it.id === currentItem.id ? { ...it, completed: true } : it)),
-      );
-    });
+    // Save progress silently if autoTrack is enabled
+    if (autoTrack) {
+      void authFetch(`/api/items/${currentItem.id}/progress`, {
+        method: 'POST',
+        body: JSON.stringify({ assistantId: assistant.id }),
+      }).then(() => {
+        setItems((prev) =>
+          prev.map((it) => (it.id === currentItem.id ? { ...it, completed: true } : it)),
+        );
+      });
+    }
 
     // Dynamic check for slide questions (shows "Đang kiểm tra..." -> "Hỏi trên lớp" / "Không có câu hỏi")
     let cancelled = false;
@@ -172,16 +202,17 @@ export function LectureViewerModal({
     return () => {
       cancelled = true;
     };
-  }, [currentItem?.id, assistant.id]);
+  }, [currentItem?.id, assistant.id, autoTrack]);
 
   // Simulated video playback timer
   useEffect(() => {
     if (!videoPlaying) return;
+    const maxDuration = currentItem?.audioDurationSec || 60;
     const id = window.setInterval(() => {
-      setVideoTimeSec((prev) => (prev >= 925 ? 0 : prev + 1));
+      setVideoTimeSec((prev) => (prev >= maxDuration ? 0 : prev + 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [videoPlaying]);
+  }, [videoPlaying, currentItem?.audioDurationSec]);
 
   // Load chat messages when Chat AI opens
   useEffect(() => {
@@ -342,9 +373,10 @@ export function LectureViewerModal({
 
   const handleAssignColdCall = async () => {
     const activeQ = slideQuestions[coldCallQIdx];
-    if (!activeQ) return;
+    if (!activeQ || !selectedClassId) return;
     setAssigningColdCall(true);
     setColdCallResult(null);
+    setColdCallSessionId(null);
     const chosenStudent =
       selectedStudentId === 'all'
         ? null
@@ -360,13 +392,14 @@ export function LectureViewerModal({
           targetUserId: chosenStudent?.userId ?? null,
           targetLabel: chosenStudent
             ? `${chosenStudent.studentCode} ${chosenStudent.fullName}`
-            : `Tất cả (${classStudents.length || 78} sinh viên)`,
+            : `Tất cả (${classStudents.length} sinh viên)`,
           durationSec: coldCallDuration,
         }),
       });
       const data = await res.json();
       if (res.ok) {
         setColdCallCountdown(coldCallDuration);
+        setColdCallSessionId(data.session.id);
         setColdCallResult({
           correctOption: data.correctOption,
           explanation: data.explanation,
@@ -380,10 +413,187 @@ export function LectureViewerModal({
     }
   };
 
+  const handleRecordColdCallOption = async (optKey: 'A' | 'B' | 'C' | 'D') => {
+    if (!coldCallSessionId || !isInstructor) return;
+    const res = await authFetch(`/api/cold-call/${coldCallSessionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ recordedOption: optKey }),
+    });
+    const data = await res.json();
+    if (res.ok && data.session && coldCallResult) {
+      setColdCallResult({
+        ...coldCallResult,
+        totalResponded: data.session.totalResponded,
+        correctResponded: data.session.correctResponded,
+        optionCounts: data.session.optionCounts,
+      });
+    }
+  };
+
   const pickRandomStudent = () => {
     if (classStudents.length === 0) return;
     const random = classStudents[Math.floor(Math.random() * classStudents.length)];
     setSelectedStudentId(String(random.userId));
+  };
+
+  const openCreateSlideModal = () => {
+    setEditingSlide(null);
+    const nextNum = items.length + 1;
+    setSlideTitle('');
+    setSlideLabel(String(nextNum));
+    setSlideType('slide');
+    setSlideTheme('objectives');
+    setSlideHeadline('');
+    setSlideSubtitle('');
+    setSlideKicker('NỘI DUNG CHÍNH');
+    setSlideBulletsText('');
+    setSlideHighlightBox('');
+    setSlideCodeSnippet('');
+    setSlideTranscript('');
+    setSlideDuration(25);
+    setSlideEditorError(null);
+    setSlideEditorOpen(true);
+  };
+
+  const openEditSlideModal = () => {
+    if (!currentItem) return;
+    const p = currentItem.slidePayload;
+    setEditingSlide(currentItem);
+    setSlideTitle(currentItem.title);
+    setSlideLabel(currentItem.displayLabel);
+    setSlideType(currentItem.itemType);
+    setSlideTheme(p.theme ?? 'objectives');
+    setSlideHeadline(p.headline ?? '');
+    setSlideSubtitle(p.subtitle ?? '');
+    setSlideKicker(p.kicker ?? '');
+    setSlideBulletsText((p.bullets ?? []).map((b) => b.title).join('\n'));
+    setSlideHighlightBox(p.highlightBox ?? '');
+    setSlideCodeSnippet(p.codeSnippet ?? '');
+    setSlideTranscript(currentItem.transcript);
+    setSlideDuration(currentItem.audioDurationSec || 25);
+    setSlideEditorError(null);
+    setSlideEditorOpen(true);
+  };
+
+  const handleSaveSlide = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSlideEditorError(null);
+    if (!slideTitle.trim()) {
+      setSlideEditorError('Vui lòng nhập tiêu đề slide.');
+      return;
+    }
+    setSavingSlide(true);
+    try {
+      const bullets = slideBulletsText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line, i) => ({ num: String(i + 1), title: line }));
+
+      const payload: SlidePayload = {
+        theme: slideType === 'video' ? 'video' : slideTheme,
+        kicker: slideKicker.trim() || undefined,
+        headline: slideHeadline.trim() || slideTitle.trim(),
+        subtitle: slideSubtitle.trim() || undefined,
+        bullets: bullets.length > 0 ? bullets : undefined,
+        highlightBox: slideHighlightBox.trim() || undefined,
+        codeSnippet: slideCodeSnippet.trim() || undefined,
+        videoQuote: slideType === 'video' ? slideHeadline.trim() || slideTitle.trim() : undefined,
+        videoSubquote: slideType === 'video' ? slideSubtitle.trim() || undefined : undefined,
+        pageTag:
+          editingSlide?.slidePayload.pageTag ||
+          `${String(items.length + 1).padStart(2, '0')} / ${String(items.length + 1).padStart(2, '0')}`,
+      };
+
+      if (editingSlide) {
+        const res = await authFetch(`/api/items/${editingSlide.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            itemType: slideType,
+            displayLabel: slideLabel.trim() || editingSlide.displayLabel,
+            title: slideTitle.trim(),
+            slidePayload: payload,
+            audioDurationSec: slideDuration,
+            transcript: slideTranscript.trim() || slideTitle.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Không thể cập nhật slide.');
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === editingSlide.id
+              ? { ...data.item, completed: it.completed, questionCount: it.questionCount }
+              : it,
+          ),
+        );
+        setAudioUrlMap((prev) => {
+          const copy = { ...prev };
+          delete copy[editingSlide.id];
+          return copy;
+        });
+        setFeedbackToast('Đã cập nhật slide bài giảng.');
+        setTimeout(() => setFeedbackToast(null), 2500);
+      } else {
+        const res = await authFetch(`/api/assistants/${assistant.id}/items`, {
+          method: 'POST',
+          body: JSON.stringify({
+            itemType: slideType,
+            displayLabel: slideLabel.trim() || String(items.length + 1),
+            title: slideTitle.trim(),
+            slidePayload: payload,
+            audioDurationSec: slideDuration,
+            transcript: slideTranscript.trim() || slideTitle.trim(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Không thể thêm slide mới.');
+        setItems((prev) => {
+          const next = [...prev, data.item];
+          setCurrentIdx(next.length - 1);
+          return next;
+        });
+        setFeedbackToast('Đã thêm slide mới.');
+        setTimeout(() => setFeedbackToast(null), 2500);
+      }
+      setSlideEditorOpen(false);
+    } catch (err: unknown) {
+      setSlideEditorError(err instanceof Error ? err.message : 'Lỗi lưu slide.');
+    } finally {
+      setSavingSlide(false);
+    }
+  };
+
+  const handleDeleteCurrentSlide = async () => {
+    if (!currentItem) return;
+    setDeletingSlideBusy(true);
+    try {
+      const res = await authFetch(`/api/items/${currentItem.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setItems((prev) => {
+          const next = prev.filter((it) => it.id !== currentItem.id);
+          setCurrentIdx((idx) => Math.max(0, Math.min(idx, next.length - 1)));
+          return next;
+        });
+        setDeletingSlideOpen(false);
+        setFeedbackToast('Đã xóa slide bài giảng.');
+        setTimeout(() => setFeedbackToast(null), 2500);
+      }
+    } finally {
+      setDeletingSlideBusy(false);
+    }
+  };
+
+  const handleClearChat = async () => {
+    if (clearingChat || chatMessages.length === 0) return;
+    setClearingChat(true);
+    try {
+      const res = await authFetch(`/api/assistants/${assistant.id}/chat`, { method: 'DELETE' });
+      if (res.ok) {
+        setChatMessages([]);
+      }
+    } finally {
+      setClearingChat(false);
+    }
   };
 
   const activeColdCallQ = slideQuestions[coldCallQIdx] ?? null;
@@ -473,20 +683,57 @@ export function LectureViewerModal({
               </h2>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Đóng bài giảng"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-2">
+              {isInstructor && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openCreateSlideModal}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700"
+                    title="Thêm slide mới"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Thêm slide</span>
+                  </button>
+                  {currentItem && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={openEditSlideModal}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        title="Sửa slide hiện tại"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Sửa</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={items.length <= 1}
+                        onClick={() => setDeletingSlideOpen(true)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                        title="Xóa slide hiện tại"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Đóng bài giảng"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
           {/* Center Canvas + Lesson Content Split */}
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
             {/* 16:9 Slide / Video Stage */}
-            <div className="flex min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto bg-slate-50/70 p-6">
+            <div className="flex min-w-0 flex-1 flex-col items-center justify-center bg-slate-50/70 p-4 sm:p-6 lg:overflow-y-auto">
               {loading || !currentItem ? (
                 <div className="flex items-center gap-2 text-sm text-slate-500">
                   <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
@@ -494,7 +741,7 @@ export function LectureViewerModal({
                 </div>
               ) : currentItem.itemType === 'video' ? (
                 <div className="relative aspect-video w-full max-w-4xl overflow-hidden rounded-2xl bg-[#0F172A] text-white shadow-xl">
-                  <div className="flex h-full flex-col justify-between p-8 sm:p-12">
+                  <div className="flex h-full flex-col justify-between p-6 sm:p-12">
                     <div className="flex items-center justify-between text-xs text-slate-300">
                       <span className="font-semibold uppercase tracking-wider text-amber-400">
                         {assistant.title} · Video giảng dạy
@@ -504,10 +751,10 @@ export function LectureViewerModal({
 
                     <div className="my-auto max-w-2xl">
                       <div className="text-4xl font-serif text-emerald-400">“</div>
-                      <p className="text-xl font-bold leading-snug text-white sm:text-2xl">
+                      <p className="text-lg font-bold leading-snug text-white sm:text-2xl">
                         {currentItem.slidePayload.videoQuote}
                       </p>
-                      <p className="mt-4 text-sm italic text-slate-300">
+                      <p className="mt-3 text-sm italic text-slate-300">
                         {currentItem.slidePayload.videoSubquote}
                       </p>
                     </div>
@@ -517,7 +764,9 @@ export function LectureViewerModal({
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
                         <div
                           className="h-full bg-red-500 transition-all"
-                          style={{ width: `${Math.min(100, (videoTimeSec / 925) * 100)}%` }}
+                          style={{
+                            width: `${Math.min(100, (videoTimeSec / Math.max(1, currentItem.audioDurationSec || 60)) * 100)}%`,
+                          }}
                         />
                       </div>
                       <div className="flex items-center justify-between text-xs">
@@ -537,20 +786,22 @@ export function LectureViewerModal({
                           )}
                         </button>
                         <span className="font-mono text-slate-300 tabular-nums">
-                          {formatSec(videoTimeSec)} / {currentItem.slidePayload.videoDuration || '15:25'}
+                          {formatSec(videoTimeSec)} /{' '}
+                          {currentItem.slidePayload.videoDuration ||
+                            formatSec(currentItem.audioDurationSec || 60)}
                         </span>
                       </div>
                     </div>
                   </div>
                 </div>
               ) : (
-                <SlideCanvas slide={currentItem} />
+                <SlideCanvas slide={currentItem} assistantTitle={assistant.title} />
               )}
             </div>
 
             {/* Right panel: Nội dung bài học (TTS Player + Transcript) — shown on non-video slides */}
             {currentItem && currentItem.itemType !== 'video' && (
-              <div className="flex w-[320px] shrink-0 flex-col border-l border-slate-200 bg-white xl:w-[340px]">
+              <div className="flex w-full shrink-0 flex-col border-t border-slate-200 bg-white lg:w-[320px] lg:border-t-0 lg:border-l xl:w-[340px]">
                 <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5">
                   <Volume2 className="h-4 w-4 text-slate-700" />
                   <h3 className="text-sm font-bold text-slate-900">Nội dung bài học</h3>
@@ -678,19 +929,33 @@ export function LectureViewerModal({
           </div>
         </div>
 
-        {/* 3rd Column: Chat AI Drawer matching video 01:46 */}
+        {/* 3rd Column: Chat AI Drawer */}
         {chatOpen && (
-          <aside className="flex w-[360px] shrink-0 flex-col border-l border-slate-200 bg-white shadow-lg">
+          <aside className="fixed inset-y-0 right-0 z-30 flex w-full max-w-[360px] shrink-0 flex-col border-l border-slate-200 bg-white shadow-lg lg:static">
             <div className="border-b border-slate-200 px-4 py-3.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">Cá nhân hóa học tập (Chat AI)</h3>
-                <button
-                  type="button"
-                  onClick={() => setChatOpen(false)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {chatMessages.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingChat}
+                      onClick={() => void handleClearChat()}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                      title="Xóa lịch sử trò chuyện"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Xóa lịch sử</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setChatOpen(false)}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
               <div className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-blue-700">
                 <MessageSquare className="h-3.5 w-3.5" />
@@ -837,7 +1102,7 @@ export function LectureViewerModal({
                       className="h-9 max-w-[260px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800"
                     >
                       <option value="all">
-                        Tất cả ({classStudents.length || 78} sinh viên)
+                        Tất cả ({classStudents.length} sinh viên)
                       </option>
                       {classStudents.map((st) => (
                         <option key={st.userId} value={String(st.userId)}>
@@ -885,11 +1150,23 @@ export function LectureViewerModal({
                           <span className="font-bold text-blue-600">{opt.key}. </span>
                           {opt.text}
                         </div>
-                        {countForOpt !== null && (
-                          <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700 tabular-nums">
-                            {countForOpt} chọn
-                          </span>
-                        )}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {countForOpt !== null && (
+                            <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700 tabular-nums">
+                              {countForOpt} chọn
+                            </span>
+                          )}
+                          {coldCallSessionId && isInstructor && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRecordColdCallOption(opt.key)}
+                              className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-600 hover:text-white"
+                              title={`Ghi nhận +1 lượt chọn đáp án ${opt.key}`}
+                            >
+                              +1
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1042,14 +1319,258 @@ export function LectureViewerModal({
           </div>
         </div>
       )}
+
+      {/* Create / Edit Slide Modal */}
+      {slideEditorOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4">
+          <form
+            onSubmit={handleSaveSlide}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingSlide ? 'Chỉnh sửa slide bài giảng' : 'Thêm slide bài giảng mới'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSlideEditorOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 text-xs">
+              {slideEditorError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-medium text-red-700">
+                  {slideEditorError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block font-semibold text-slate-700">
+                    Tiêu đề slide <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={slideTitle}
+                    onChange={(e) => setSlideTitle(e.target.value)}
+                    placeholder="VD: Kiến trúc hệ thống RAG"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Nhãn số</label>
+                  <input
+                    type="text"
+                    value={slideLabel}
+                    onChange={(e) => setSlideLabel(e.target.value)}
+                    placeholder="VD: 12"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Loại nội dung</label>
+                  <select
+                    value={slideType}
+                    onChange={(e) => setSlideType(e.target.value as 'slide' | 'video')}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800"
+                  >
+                    <option value="slide">Slide thuyết trình</option>
+                    <option value="video">Video bài giảng</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Giao diện slide</label>
+                  <select
+                    disabled={slideType === 'video'}
+                    value={slideTheme}
+                    onChange={(e) =>
+                      setSlideTheme(e.target.value as NonNullable<SlidePayload['theme']>)
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 disabled:bg-slate-100"
+                  >
+                    <option value="objectives">Danh sách mục tiêu</option>
+                    <option value="cover">Trang bìa</option>
+                    <option value="callout">Điểm nhấn (Callout)</option>
+                    <option value="code">Minh họa Code</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">
+                    Thời lượng đọc (giây)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={3600}
+                    value={slideDuration}
+                    onChange={(e) => setSlideDuration(Number(e.target.value) || 25)}
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Tiêu đề hiển thị</label>
+                  <input
+                    type="text"
+                    value={slideHeadline}
+                    onChange={(e) => setSlideHeadline(e.target.value)}
+                    placeholder="Tiêu đề lớn trên slide"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Kicker / Nhãn đầu</label>
+                  <input
+                    type="text"
+                    value={slideKicker}
+                    onChange={(e) => setSlideKicker(e.target.value)}
+                    placeholder="VD: NỘI DUNG CHÍNH"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {(slideTheme === 'cover' || slideType === 'video') && (
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Phụ đề / Trích dẫn</label>
+                  <input
+                    type="text"
+                    value={slideSubtitle}
+                    onChange={(e) => setSlideSubtitle(e.target.value)}
+                    placeholder="Mô tả phụ trên slide"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900"
+                  />
+                </div>
+              )}
+
+              {slideTheme === 'callout' && (
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Khung điểm nhấn</label>
+                  <textarea
+                    rows={2}
+                    value={slideHighlightBox}
+                    onChange={(e) => setSlideHighlightBox(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-900"
+                  />
+                </div>
+              )}
+
+              {slideTheme === 'code' && (
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Đoạn mã minh họa</label>
+                  <textarea
+                    rows={4}
+                    value={slideCodeSnippet}
+                    onChange={(e) => setSlideCodeSnippet(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 p-3 font-mono text-xs text-slate-900"
+                  />
+                </div>
+              )}
+
+              {slideType === 'slide' &&
+                (slideTheme === 'objectives' ||
+                  slideTheme === 'architecture' ||
+                  slideTheme === 'comparison') && (
+                  <div>
+                    <label className="mb-1 block font-semibold text-slate-700">
+                      Các gạch đầu dòng (mỗi dòng 1 ý)
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={slideBulletsText}
+                      onChange={(e) => setSlideBulletsText(e.target.value)}
+                      placeholder="Ý chính 1&#10;Ý chính 2&#10;Ý chính 3"
+                      className="w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-900"
+                    />
+                  </div>
+                )}
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Nội dung thuyết minh AI (Transcript)
+                </label>
+                <textarea
+                  rows={4}
+                  value={slideTranscript}
+                  onChange={(e) => setSlideTranscript(e.target.value)}
+                  placeholder="Nội dung dùng cho AI đọc thuyết minh và trả lời học viên..."
+                  className="w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setSlideEditorOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingSlide}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                {savingSlide ? 'Đang lưu...' : editingSlide ? 'Lưu thay đổi' : 'Thêm slide'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Confirm Delete Slide */}
+      {deletingSlideOpen && currentItem && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900">Xóa slide bài giảng</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Bạn có chắc muốn xóa slide &ldquo;{currentItem.title}&rdquo;?
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingSlideBusy}
+                onClick={() => setDeletingSlideOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingSlideBusy}
+                onClick={() => void handleDeleteCurrentSlide()}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {deletingSlideBusy ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 /* =========================================================
- * Authentic 16:9 Agribank Slide Renderer
+ * 16:9 Slide Renderer
  * ========================================================= */
-function SlideCanvas({ slide }: { slide: LectureSlideItem }) {
+function SlideCanvas({
+  slide,
+  assistantTitle,
+}: {
+  slide: LectureSlideItem;
+  assistantTitle: string;
+}) {
   const p = slide.slidePayload;
 
   if (p.theme === 'cover') {
@@ -1058,7 +1579,7 @@ function SlideCanvas({ slide }: { slide: LectureSlideItem }) {
         <div className="flex items-center justify-between border-b border-white/15 pb-5">
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-white font-bold text-[#8F152F] shadow">
-              AB
+              AI
             </div>
             <div className="text-[11px] font-semibold tracking-wider text-rose-100/90">
               {p.kicker}
@@ -1151,7 +1672,7 @@ function SlideCanvas({ slide }: { slide: LectureSlideItem }) {
       </div>
 
       <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-400">
-        <span>AgriBank · Module 3</span>
+        <span>{assistantTitle}</span>
         <span className="font-mono">{p.pageTag}</span>
       </div>
     </div>

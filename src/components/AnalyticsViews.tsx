@@ -16,8 +16,8 @@ import {
 } from 'recharts';
 
 export interface CourseAnalyticsData {
-  tenantUuid: string;
-  courseUuid: string;
+  courseCode: string;
+  classes: Array<{ id: number; name: string }>;
   scoreDistribution: Array<{ score: number; count: number }>;
   progressByAssistant: Array<{ name: string; donePct: number; remainingPct: number }>;
   quizCompletion: Array<{ name: string; value: number; color: string }>;
@@ -44,7 +44,8 @@ export interface CourseAnalyticsData {
 }
 
 export interface GlobalAnalyticsData {
-  tenantUuid: string;
+  courseCount: number;
+  classCount: number;
   classHeadcounts: Array<{ name: string; shortName: string; studentCount: number }>;
   completionBreakdown: Array<{ name: string; value: number; color: string }>;
   totalAttempts: number;
@@ -79,6 +80,15 @@ export function MonitoringDashboardView({
   const [classFilter, setClassFilter] = useState('all');
   const [nameFilter, setNameFilter] = useState('');
   const [emailFilter, setEmailFilter] = useState('');
+
+  const availableClasses = useMemo(() => {
+    const names = new Set<string>();
+    data?.classes?.forEach((c) => names.add(c.name));
+    data?.monitoringRows?.forEach((r) => {
+      if (r.className) names.add(r.className);
+    });
+    return Array.from(names);
+  }, [data]);
 
   const rows = useMemo(() => {
     if (!data) return [];
@@ -119,13 +129,14 @@ export function MonitoringDashboardView({
           ))}
         </div>
 
-        {/* Locked scope filter strip + interactive filters */}
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-          <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono">
-            Mã phân tích: {data?.tenantUuid ?? '29bd31a1-ab03-4ade-a1c2'}
-          </span>
+          {data?.courseCode && (
+            <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono">
+              Mã: {data.courseCode}
+            </span>
+          )}
           <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1">
-            Mã học phần: <strong className="font-semibold text-slate-800">{courseTitle}</strong>
+            Học phần: <strong className="font-semibold text-slate-800">{courseTitle}</strong>
           </span>
         </div>
 
@@ -133,10 +144,15 @@ export function MonitoringDashboardView({
           <select
             value={classFilter}
             onChange={(e) => setClassFilter(e.target.value)}
+            aria-label="Lọc theo lớp"
             className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:border-blue-500 focus:outline-none"
           >
             <option value="all">Lớp: Tất cả</option>
-            <option value="ArgiBank">ArgiBank</option>
+            {availableClasses.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
           </select>
           <input
             type="text"
@@ -301,7 +317,7 @@ export function CourseAnalyticsView({
         <h2 className="text-lg font-bold text-slate-900">Phân tích học phần</h2>
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono">
-            Mã phân tích: {data.tenantUuid}
+            Mã: {data.courseCode}
           </span>
           <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1">
             Học phần: <strong className="text-slate-800">{courseTitle}</strong>
@@ -359,39 +375,51 @@ export function CourseAnalyticsView({
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <h3 className="mb-4 text-sm font-bold text-slate-800">Tỷ lệ sinh viên làm bài</h3>
             <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={data.quizCompletion}
-                    dataKey="value"
-                    nameKey="name"
-                    cx="50%"
-                    cy="50%"
-                    outerRadius={80}
-                    label={({ name, value }) => `${name}: ${value}%`}
-                  >
-                    {data.quizCompletion.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
+              {data.quizCompletion.length === 0 ? (
+                <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                  Chưa có dữ liệu làm bài
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={data.quizCompletion}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      outerRadius={80}
+                      label={({ name, value }) => `${name}: ${value}%`}
+                    >
+                      {data.quizCompletion.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+              )}
             </div>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <h3 className="mb-4 text-sm font-bold text-slate-800">Điểm trung bình các lớp</h3>
             <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data.classAverages}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="shortName" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 10]} tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Bar dataKey="avgScore" name="Điểm trung bình" fill="#2563EB" radius={[6, 6, 0, 0]} barSize={48} />
-                </BarChart>
-              </ResponsiveContainer>
+              {data.classAverages.length === 0 ? (
+                <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                  Chưa có lớp nào gắn với học phần này
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={data.classAverages}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="shortName" tick={{ fontSize: 11 }} />
+                    <YAxis domain={[0, 10]} tick={{ fontSize: 12 }} />
+                    <Tooltip />
+                    <Bar dataKey="avgScore" name="Điểm trung bình" fill="#2563EB" radius={[6, 6, 0, 0]} barSize={48} />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
             </div>
           </div>
         </div>
@@ -458,8 +486,14 @@ export function GlobalAnalyticsView({
       <div className="border-b border-slate-200 bg-white px-6 py-4">
         <h2 className="text-lg font-bold text-slate-900">Phân tích tổng quan</h2>
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-          <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono">
-            Mã phân tích: {data.tenantUuid}
+          <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 tabular-nums">
+            Học phần: <strong className="text-slate-800">{data.courseCount}</strong>
+          </span>
+          <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 tabular-nums">
+            Lớp học: <strong className="text-slate-800">{data.classCount}</strong>
+          </span>
+          <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 tabular-nums">
+            Tổng lượt làm bài: <strong className="text-slate-800">{data.totalAttempts}</strong>
           </span>
         </div>
       </div>

@@ -83,6 +83,7 @@ export interface QuestionOption {
 
 export interface QuizQuestion {
   id: number;
+  assistantItemId?: number | null;
   questionSetTitle?: string;
   stem: string;
   options: QuestionOption[];
@@ -173,6 +174,8 @@ export interface MaterialRecord {
   description: string | null;
   fileName: string;
   fileSizeLabel: string;
+  storageKey?: string | null;
+  mimeType?: string | null;
   ingestionStatus: 'uploaded' | 'processing' | 'ready' | 'failed';
   createdAt: string;
   linkedAssistantId?: number | null;

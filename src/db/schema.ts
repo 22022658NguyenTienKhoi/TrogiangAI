@@ -80,6 +80,8 @@ export const materials = pgTable('materials', {
   description: text('description'),
   fileName: text('file_name').notNull(),
   fileSizeLabel: text('file_size_label').notNull(),
+  storageKey: text('storage_key'),
+  mimeType: text('mime_type'),
   ingestionStatus: text('ingestion_status').notNull().default('uploaded'), // 'uploaded' | 'processing' | 'ready' | 'failed'
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -260,7 +262,7 @@ export const gradeRecords = pgTable(
     selfStudyScore: real('self_study_score').notNull().default(0),
     quizAvgScore: real('quiz_avg_score').notNull().default(0),
     slidesCompleted: integer('slides_completed').notNull().default(0),
-    totalSlides: integer('total_slides').notNull().default(22),
+    totalSlides: integer('total_slides').notNull().default(0),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [

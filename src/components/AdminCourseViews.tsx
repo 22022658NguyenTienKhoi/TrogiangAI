@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Download, Filter, Pencil, Save, Search, X } from 'lucide-react';
+import { Check, Download, Eye, Filter, Pencil, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import {
   type AssistantItemSummary,
   type ChatFeedbackRecord,
@@ -17,18 +17,23 @@ export function ChatFeedbackView({
   assistants,
   loading,
   onUpdateStatus,
+  onDeleteFeedback,
 }: {
   feedback: ChatFeedbackRecord[];
   classes: ClassItem[];
   assistants: AssistantItemSummary[];
   loading: boolean;
   onUpdateStatus: (id: number, status: 'open' | 'reviewed' | 'resolved') => Promise<void>;
+  onDeleteFeedback: (id: number) => Promise<void>;
 }) {
   const [classFilter, setClassFilter] = useState('all');
   const [assistantFilter, setAssistantFilter] = useState('all');
   const [senderQuery, setSenderQuery] = useState('');
   const [selectedReasons, setSelectedReasons] = useState<string[]>([]);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [detailFeedback, setDetailFeedback] = useState<ChatFeedbackRecord | null>(null);
+  const [deletingFeedback, setDeletingFeedback] = useState<ChatFeedbackRecord | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   const toggleReason = (reason: string) => {
     setSelectedReasons((prev) =>
@@ -62,6 +67,18 @@ export function ChatFeedbackView({
       await onUpdateStatus(id, status);
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingFeedback) return;
+    setDeletingBusy(true);
+    try {
+      await onDeleteFeedback(deletingFeedback.id);
+      if (detailFeedback?.id === deletingFeedback.id) setDetailFeedback(null);
+      setDeletingFeedback(null);
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -183,18 +200,19 @@ export function ChatFeedbackView({
                   <th className="px-4 py-3">Lý do</th>
                   <th className="px-4 py-3 whitespace-nowrap">Trạng thái</th>
                   <th className="px-4 py-3 whitespace-nowrap">Người xử lý</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-500">
+                    <td colSpan={9} className="px-4 py-12 text-center text-sm text-slate-500">
                       Đang tải dữ liệu...
                     </td>
                   </tr>
                 ) : filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-14 text-center text-sm text-slate-400">
+                    <td colSpan={9} className="px-4 py-14 text-center text-sm text-slate-400">
                       Chưa có phản hồi nào
                     </td>
                   </tr>
@@ -215,7 +233,7 @@ export function ChatFeedbackView({
                         <div className="text-xs text-slate-500">{row.senderEmail}</div>
                       </td>
                       <td className="px-4 py-3.5 text-slate-700 whitespace-nowrap">
-                        {row.className || 'ArgiBank'}
+                        {row.className || 'Chưa phân lớp'}
                       </td>
                       <td className="px-4 py-3.5 font-medium text-slate-800 whitespace-nowrap">
                         {row.assistantTitle}
@@ -257,6 +275,28 @@ export function ChatFeedbackView({
                       <td className="px-4 py-3.5 text-xs text-slate-600 whitespace-nowrap">
                         {row.handlerName || '—'}
                       </td>
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailFeedback(row)}
+                            className="rounded p-1.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                            title="Xem chi tiết phản hồi"
+                            aria-label={`Xem chi tiết phản hồi từ ${row.senderName}`}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingFeedback(row)}
+                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            title="Xóa phản hồi"
+                            aria-label={`Xóa phản hồi từ ${row.senderName}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -265,6 +305,100 @@ export function ChatFeedbackView({
           </div>
         </div>
       </div>
+
+      {/* Feedback detail modal */}
+      {detailFeedback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Chi tiết phản hồi Chat AI</h3>
+                <p className="text-xs text-slate-500">
+                  {detailFeedback.senderName} ({detailFeedback.senderEmail}) ·{' '}
+                  {detailFeedback.assistantTitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailFeedback(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-4 text-sm">
+              <div>
+                <div className="text-xs font-semibold text-slate-500">Lý do</div>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {detailFeedback.reasons.map((r) => (
+                    <span
+                      key={r}
+                      className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700"
+                    >
+                      {r}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              {detailFeedback.comment && (
+                <div>
+                  <div className="text-xs font-semibold text-slate-500">Ghi chú người gửi</div>
+                  <p className="mt-1 rounded-lg bg-slate-50 p-3 text-xs text-slate-800">
+                    {detailFeedback.comment}
+                  </p>
+                </div>
+              )}
+              {detailFeedback.messageContent && (
+                <div>
+                  <div className="text-xs font-semibold text-slate-500">Nội dung câu trả lời AI</div>
+                  <p className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
+                    {detailFeedback.messageContent}
+                  </p>
+                </div>
+              )}
+            </div>
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDetailFeedback(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Feedback */}
+      {deletingFeedback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900">Xóa phản hồi Chat AI</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Bạn có chắc muốn xóa phản hồi từ &ldquo;{deletingFeedback.senderName}&rdquo;?
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={() => setDeletingFeedback(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={() => void handleConfirmDelete()}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {deletingBusy ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -279,6 +413,8 @@ export function GradebookView({
   loading,
   onSelectClass,
   onSaveGrades,
+  onSyncClassGrades,
+  onDeleteGrade,
   onExportCsv,
 }: {
   classes: ClassItem[];
@@ -289,6 +425,8 @@ export function GradebookView({
   onSaveGrades: (
     updates: Array<{ id: number; selfStudyScore: number; quizAvgScore: number }>,
   ) => Promise<void>;
+  onSyncClassGrades: (classId: number) => Promise<{ syncedCount: number }>;
+  onDeleteGrade: (gradeId: number) => Promise<void>;
   onExportCsv: (classId: number) => Promise<void>;
 }) {
   const [nameFilter, setNameFilter] = useState('all');
@@ -298,8 +436,11 @@ export function GradebookView({
     Record<number, { selfStudyScore: string; quizAvgScore: string }>
   >({});
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [deletingGrade, setDeletingGrade] = useState<GradeRow | null>(null);
+  const [deletingGradeBusy, setDeletingGradeBusy] = useState(false);
 
   const selectedClass = classes.find((c) => c.id === selectedClassId) ?? null;
 
@@ -348,6 +489,35 @@ export function GradebookView({
       await onExportCsv(selectedClassId);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleSyncGrades = async () => {
+    if (!selectedClassId) return;
+    setSyncing(true);
+    try {
+      const res = await onSyncClassGrades(selectedClassId);
+      setSavedNotice(
+        res.syncedCount > 0
+          ? `Đã đồng bộ thêm ${res.syncedCount} sinh viên từ lớp.`
+          : 'Danh sách điểm đã đồng bộ đầy đủ với lớp.',
+      );
+      setTimeout(() => setSavedNotice(null), 3500);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConfirmDeleteGrade = async () => {
+    if (!deletingGrade) return;
+    setDeletingGradeBusy(true);
+    try {
+      await onDeleteGrade(deletingGrade.id);
+      setDeletingGrade(null);
+      setSavedNotice('Đã xóa bản ghi điểm.');
+      setTimeout(() => setSavedNotice(null), 3000);
+    } finally {
+      setDeletingGradeBusy(false);
     }
   };
 
@@ -438,12 +608,22 @@ export function GradebookView({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               {savedNotice && (
                 <span className="flex items-center gap-1 text-xs font-semibold text-emerald-600">
                   <Check className="h-4 w-4" /> {savedNotice}
                 </span>
               )}
+
+              <button
+                type="button"
+                disabled={!selectedClassId || syncing}
+                onClick={() => void handleSyncGrades()}
+                className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{syncing ? 'Đang đồng bộ...' : 'Đồng bộ SV lớp'}</span>
+              </button>
 
               <button
                 type="button"
@@ -513,6 +693,7 @@ export function GradebookView({
                     <th className="px-4 py-3.5">Lớp</th>
                     <th className="px-4 py-3.5 text-center">Điểm tự học</th>
                     <th className="px-4 py-3.5 text-center">Điểm TB các bài tập</th>
+                    {isEditing && <th className="w-16 px-4 py-3.5 text-center">Xóa</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -569,6 +750,18 @@ export function GradebookView({
                             row.quizAvgScore
                           )}
                         </td>
+                        {isEditing && (
+                          <td className="px-4 py-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setDeletingGrade(row)}
+                              className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                              title="Xóa bản ghi điểm"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -578,6 +771,35 @@ export function GradebookView({
           )}
         </div>
       </div>
+
+      {deletingGrade && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900">Xóa bản ghi điểm</h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Bạn có chắc muốn xóa bản ghi điểm của sinh viên &ldquo;{deletingGrade.fullName}&rdquo;?
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingGradeBusy}
+                onClick={() => setDeletingGrade(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={deletingGradeBusy}
+                onClick={() => void handleConfirmDeleteGrade()}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {deletingGradeBusy ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

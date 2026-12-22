@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
+import fs from 'fs/promises';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   assistantItems,
@@ -14,14 +16,18 @@ import {
   coldCallSessions,
   courseClasses,
   courses,
+  enrollments,
   gradeRecords,
   materials,
   questions,
   quizAttempts,
+  slideProgress,
+  type QuestionOption,
+  type SlidePayload,
   users,
 } from './src/db/schema.ts';
-import { ensureSeeded } from './src/db/seed.ts';
 import {
+  enrollStudentInClass,
   getAssistantItemsWithQuestions,
   getOrCreateUser,
   listAssistantAttemptsSummary,
@@ -37,8 +43,12 @@ import {
   listCoursesWithCounts,
   listItemQuestions,
   markSlideCompleted,
+  removeClassStudent,
   switchUserRole,
+  syncClassStudentsToCourseGrades,
+  syncStudentCourseGrades,
   updateAssistantInfo,
+  updateClassStudent,
   updateGradeRecordsBatch,
 } from './src/db/queries.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
@@ -46,12 +56,65 @@ import { ai, audioAi } from './src/lib/gemini.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const UPLOAD_DIR = path.resolve(__dirname, 'uploads', 'materials');
 
 const app = express();
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 // In-memory LRU cache for generated TTS WAV audio per slide item
 const ttsCache = new Map<number, { audioBase64: string; mimeType: string }>();
+
+let schemaReadyPromise: Promise<void> | null = null;
+async function ensureSchemaReady() {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await fs.mkdir(UPLOAD_DIR, { recursive: true });
+      await db.execute(
+        sql`ALTER TABLE materials ADD COLUMN IF NOT EXISTS storage_key text;`,
+      );
+      await db.execute(
+        sql`ALTER TABLE materials ADD COLUMN IF NOT EXISTS mime_type text;`,
+      );
+    })().catch((err) => {
+      schemaReadyPromise = null;
+      console.error('ensureSchemaReady error:', err);
+    });
+  }
+  return schemaReadyPromise;
+}
+
+async function saveUploadedMaterialFile(
+  fileName: string,
+  fileBase64?: string,
+  mimeType?: string,
+): Promise<{ storageKey: string; mimeType: string; byteLength: number } | null> {
+  if (!fileBase64 || typeof fileBase64 !== 'string') return null;
+  const cleaned = fileBase64.includes(',') ? fileBase64.split(',').pop() ?? '' : fileBase64;
+  if (!cleaned) return null;
+  const buffer = Buffer.from(cleaned, 'base64');
+  if (buffer.byteLength === 0 || buffer.byteLength > 20 * 1024 * 1024) {
+    throw new Error('Dung lượng tệp không hợp lệ (tối đa 20 MB).');
+  }
+  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+  const safeBase = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+  const storageKey = `${Date.now()}_${crypto.randomUUID()}_${safeBase || 'material.bin'}`;
+  await fs.writeFile(path.join(UPLOAD_DIR, storageKey), buffer);
+  return {
+    storageKey,
+    mimeType: mimeType?.trim() || 'application/octet-stream',
+    byteLength: buffer.byteLength,
+  };
+}
+
+async function removeStoredMaterialFile(storageKey: string | null | undefined) {
+  if (!storageKey) return;
+  const safeKey = path.basename(storageKey);
+  try {
+    await fs.unlink(path.join(UPLOAD_DIR, safeKey));
+  } catch {
+    // Ignore missing file on disk
+  }
+}
 
 function csvSafeCell(val: string | number | null | undefined): string {
   const s = String(val ?? '');
@@ -60,7 +123,7 @@ function csvSafeCell(val: string | number | null | undefined): string {
 }
 
 async function resolveCurrentUser(req: AuthRequest) {
-  await ensureSeeded();
+  await ensureSchemaReady();
   const decoded = req.user!;
   return getOrCreateUser(
     decoded.uid,
@@ -84,6 +147,74 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('GET /api/me failed:', error);
     res.status(500).json({ error: 'Không thể tải thông tin tài khoản.' });
+  }
+});
+
+app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    const { fullName, studentCode } = req.body as {
+      fullName?: string;
+      studentCode?: string | null;
+    };
+    const nextName = typeof fullName === 'string' && fullName.trim() ? fullName.trim() : user.fullName;
+    const nextCode =
+      studentCode === undefined
+        ? user.studentCode
+        : typeof studentCode === 'string' && studentCode.trim()
+          ? studentCode.trim().toUpperCase()
+          : null;
+
+    const [updated] = await db
+      .update(users)
+      .set({ fullName: nextName, studentCode: nextCode })
+      .where(eq(users.id, user.id))
+      .returning();
+
+    res.json({ user: updated });
+  } catch (error) {
+    console.error('PATCH /api/me failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật hồ sơ.' });
+  }
+});
+
+app.get('/api/users', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const current = await resolveCurrentUser(req);
+    if (current.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền quản lý người dùng.' });
+      return;
+    }
+    const allUsers = await db.select().from(users).orderBy(asc(users.id));
+    res.json({ users: allUsers });
+  } catch (error) {
+    console.error('GET /api/users failed:', error);
+    res.status(500).json({ error: 'Không thể tải danh sách người dùng.' });
+  }
+});
+
+app.patch('/api/users/:userId/role', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const current = await resolveCurrentUser(req);
+    if (current.activeRole !== 'admin') {
+      res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền phân quyền người dùng.' });
+      return;
+    }
+    const userId = Number(req.params.userId);
+    const { role } = req.body as { role?: string };
+    if (role !== 'instructor' && role !== 'student' && role !== 'admin') {
+      res.status(400).json({ error: 'Vai trò không hợp lệ.' });
+      return;
+    }
+    const updated = await switchUserRole(userId, role);
+    if (!updated) {
+      res.status(404).json({ error: 'Không tìm thấy người dùng.' });
+      return;
+    }
+    res.json({ user: updated });
+  } catch (error) {
+    console.error('PATCH /api/users/:userId/role failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật vai trò người dùng.' });
   }
 });
 
@@ -222,6 +353,149 @@ app.post('/api/courses', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+app.patch('/api/courses/:courseId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({
+        error: 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền chỉnh sửa học phần.',
+      });
+      return;
+    }
+
+    const courseId = Number(req.params.courseId);
+    if (!Number.isInteger(courseId) || courseId <= 0) {
+      res.status(400).json({ error: 'Mã học phần không hợp lệ.' });
+      return;
+    }
+
+    const [existingCourse] = await db
+      .select()
+      .from(courses)
+      .where(eq(courses.id, courseId))
+      .limit(1);
+    if (!existingCourse) {
+      res.status(404).json({ error: 'Không tìm thấy học phần.' });
+      return;
+    }
+
+    const body = req.body as {
+      code?: unknown;
+      semester?: unknown;
+      title?: unknown;
+      description?: unknown;
+      classIds?: unknown;
+    };
+
+    const code = typeof body.code === 'string' ? body.code.trim() : existingCourse.code;
+    const semester =
+      typeof body.semester === 'string' ? body.semester.trim() : existingCourse.semester;
+    const title = typeof body.title === 'string' ? body.title.trim() : existingCourse.title;
+    const description =
+      typeof body.description === 'string' ? body.description.trim() : existingCourse.description;
+
+    if (!code || !semester || !title) {
+      res.status(400).json({
+        error: 'Vui lòng nhập đầy đủ mã học phần, học kỳ và tên học phần.',
+      });
+      return;
+    }
+    if (
+      code.length > 64 ||
+      semester.length > 64 ||
+      title.length > 200 ||
+      description.length > 1000
+    ) {
+      res.status(400).json({ error: 'Thông tin học phần vượt quá độ dài cho phép.' });
+      return;
+    }
+
+    const [duplicate] = await db
+      .select({ id: courses.id })
+      .from(courses)
+      .where(and(eq(courses.code, code), ne(courses.id, courseId)))
+      .limit(1);
+    if (duplicate) {
+      res.status(409).json({ error: 'Mã học phần đã tồn tại.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(courses)
+      .set({ code, semester, title, description })
+      .where(eq(courses.id, courseId))
+      .returning();
+
+    if (Array.isArray(body.classIds)) {
+      const uniqueClassIds = Array.from(
+        new Set(
+          body.classIds
+            .map((id) => Number(id))
+            .filter((id) => Number.isInteger(id) && id > 0),
+        ),
+      );
+
+      await db.delete(courseClasses).where(eq(courseClasses.courseId, courseId));
+
+      if (uniqueClassIds.length > 0) {
+        const validClasses = await db
+          .select({ id: classes.id })
+          .from(classes)
+          .where(inArray(classes.id, uniqueClassIds));
+
+        if (validClasses.length > 0) {
+          await db
+            .insert(courseClasses)
+            .values(validClasses.map((cls) => ({ courseId, classId: cls.id })))
+            .onConflictDoNothing();
+
+          for (const cls of validClasses) {
+            await syncClassStudentsToCourseGrades(courseId, cls.id);
+          }
+        }
+      }
+    }
+
+    res.json({ course: updated });
+  } catch (error) {
+    console.error('PATCH /api/courses/:courseId failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật học phần.' });
+  }
+});
+
+app.delete('/api/courses/:courseId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({
+        error: 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền xóa học phần.',
+      });
+      return;
+    }
+
+    const courseId = Number(req.params.courseId);
+    if (!Number.isInteger(courseId) || courseId <= 0) {
+      res.status(400).json({ error: 'Mã học phần không hợp lệ.' });
+      return;
+    }
+
+    const deleted = await db
+      .delete(courses)
+      .where(eq(courses.id, courseId))
+      .returning({ id: courses.id });
+
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy học phần.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/courses/:courseId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa học phần.' });
+  }
+});
+
 app.get('/api/classes', requireAuth, async (req: AuthRequest, res) => {
   try {
     await resolveCurrentUser(req);
@@ -300,6 +574,121 @@ app.post('/api/classes', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+app.patch('/api/classes/:classId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({
+        error: 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền chỉnh sửa lớp học.',
+      });
+      return;
+    }
+
+    const classId = Number(req.params.classId);
+    if (!Number.isInteger(classId) || classId <= 0) {
+      res.status(400).json({ error: 'Mã lớp học không hợp lệ.' });
+      return;
+    }
+
+    const [existingClass] = await db
+      .select()
+      .from(classes)
+      .where(eq(classes.id, classId))
+      .limit(1);
+    if (!existingClass) {
+      res.status(404).json({ error: 'Không tìm thấy lớp học.' });
+      return;
+    }
+
+    const body = req.body as {
+      name?: unknown;
+      description?: unknown;
+      studentCount?: unknown;
+    };
+
+    const name = typeof body.name === 'string' ? body.name.trim() : existingClass.name;
+    const description =
+      typeof body.description === 'string'
+        ? body.description.trim()
+        : (existingClass.description ?? '');
+    const rawCount =
+      body.studentCount !== undefined && body.studentCount !== ''
+        ? Number(body.studentCount)
+        : existingClass.studentCount;
+
+    if (!name) {
+      res.status(400).json({ error: 'Vui lòng nhập tên lớp học.' });
+      return;
+    }
+    if (name.length > 160 || description.length > 500) {
+      res.status(400).json({ error: 'Thông tin lớp học vượt quá độ dài cho phép.' });
+      return;
+    }
+    if (!Number.isInteger(rawCount) || rawCount < 0 || rawCount > 50000) {
+      res.status(400).json({ error: 'Sĩ số lớp học phải là số nguyên không âm hợp lệ.' });
+      return;
+    }
+
+    const [duplicate] = await db
+      .select({ id: classes.id })
+      .from(classes)
+      .where(and(eq(classes.name, name), ne(classes.id, classId)))
+      .limit(1);
+    if (duplicate) {
+      res.status(409).json({ error: 'Tên lớp học đã tồn tại.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(classes)
+      .set({
+        name,
+        description: description || null,
+        studentCount: rawCount,
+      })
+      .where(eq(classes.id, classId))
+      .returning();
+
+    res.json({ classItem: updated });
+  } catch (error) {
+    console.error('PATCH /api/classes/:classId failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật lớp học.' });
+  }
+});
+
+app.delete('/api/classes/:classId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({
+        error: 'Chỉ Giảng viên hoặc Quản trị viên mới có quyền xóa lớp học.',
+      });
+      return;
+    }
+
+    const classId = Number(req.params.classId);
+    if (!Number.isInteger(classId) || classId <= 0) {
+      res.status(400).json({ error: 'Mã lớp học không hợp lệ.' });
+      return;
+    }
+
+    const deleted = await db
+      .delete(classes)
+      .where(eq(classes.id, classId))
+      .returning({ id: classes.id });
+
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy lớp học.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/classes/:classId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa lớp học.' });
+  }
+});
+
 app.get('/api/classes/:classId/students', requireAuth, async (req: AuthRequest, res) => {
   try {
     await resolveCurrentUser(req);
@@ -313,6 +702,124 @@ app.get('/api/classes/:classId/students', requireAuth, async (req: AuthRequest, 
   } catch (error) {
     console.error('GET /api/classes/:classId/students failed:', error);
     res.status(500).json({ error: 'Không thể tải danh sách sinh viên.' });
+  }
+});
+
+app.post('/api/classes/:classId/students', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được thêm sinh viên.' });
+      return;
+    }
+    const classId = Number(req.params.classId);
+    if (!Number.isInteger(classId) || classId <= 0) {
+      res.status(400).json({ error: 'Mã lớp không hợp lệ.' });
+      return;
+    }
+
+    const { email, studentCode, lastName, firstName } = req.body as {
+      email?: string;
+      studentCode?: string;
+      lastName?: string;
+      firstName?: string;
+    };
+
+    const trimmedEmail = (email ?? '').trim().toLowerCase();
+    const trimmedCode = (studentCode ?? '').trim();
+    const trimmedLast = (lastName ?? '').trim();
+    const trimmedFirst = (firstName ?? '').trim();
+
+    if (!trimmedEmail || !trimmedCode || !trimmedFirst) {
+      res.status(400).json({
+        error: 'Vui lòng nhập đầy đủ Email, Mã sinh viên và Tên sinh viên.',
+      });
+      return;
+    }
+
+    const result = await enrollStudentInClass(classId, {
+      email: trimmedEmail,
+      studentCode: trimmedCode,
+      lastName: trimmedLast,
+      firstName: trimmedFirst,
+    });
+
+    if (result.alreadyEnrolled) {
+      res.status(409).json({ error: 'Sinh viên này đã có trong danh sách lớp.' });
+      return;
+    }
+
+    res.status(201).json({ student: result.student });
+  } catch (error) {
+    console.error('POST /api/classes/:classId/students failed:', error);
+    res.status(500).json({ error: 'Không thể thêm sinh viên vào lớp.' });
+  }
+});
+
+app.patch('/api/classes/:classId/students/:userId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được sửa thông tin sinh viên.' });
+      return;
+    }
+    const classId = Number(req.params.classId);
+    const userId = Number(req.params.userId);
+    if (!Number.isInteger(classId) || !Number.isInteger(userId)) {
+      res.status(400).json({ error: 'Tham số không hợp lệ.' });
+      return;
+    }
+
+    const { email, studentCode, lastName, firstName } = req.body as {
+      email?: string;
+      studentCode?: string;
+      lastName?: string;
+      firstName?: string;
+    };
+
+    const updated = await updateClassStudent(classId, userId, {
+      email,
+      studentCode,
+      lastName,
+      firstName,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Không tìm thấy sinh viên trong lớp.' });
+      return;
+    }
+
+    res.json({ student: updated });
+  } catch (error) {
+    console.error('PATCH /api/classes/:classId/students/:userId failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật thông tin sinh viên.' });
+  }
+});
+
+app.delete('/api/classes/:classId/students/:userId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa sinh viên khỏi lớp.' });
+      return;
+    }
+    const classId = Number(req.params.classId);
+    const userId = Number(req.params.userId);
+    if (!Number.isInteger(classId) || !Number.isInteger(userId)) {
+      res.status(400).json({ error: 'Tham số không hợp lệ.' });
+      return;
+    }
+
+    const removed = await removeClassStudent(classId, userId);
+    if (!removed) {
+      res.status(404).json({ error: 'Không tìm thấy sinh viên trong lớp.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/classes/:classId/students/:userId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa sinh viên khỏi lớp.' });
   }
 });
 
@@ -350,17 +857,19 @@ app.get('/api/analytics/global', requireAuth, async (req: AuthRequest, res) => {
     const inProgress = allAttempts.filter((a) => a.status === 'in_progress');
     const aborted = allAttempts.filter((a) => a.status === 'aborted');
 
-    // Combine real DB counts with cohort baseline metrics for rich dashboard visualization
-    const completedCount = 575 + submitted.length;
-    const doingCount = 145 + inProgress.length;
-    const expiredCount = 57 + aborted.length;
+    const completedCount = submitted.length;
+    const doingCount = inProgress.length;
+    const expiredCount = aborted.length;
     const totalAttempts = completedCount + doingCount + expiredCount;
 
-    const passCount = 551 + submitted.filter((a) => a.score >= 5).length;
-    const failCount = 24 + submitted.filter((a) => a.score < 5).length;
+    const passCount = submitted.filter((a) => a.score >= 5).length;
+    const failCount = submitted.filter((a) => a.score < 5).length;
+
+    const allCoursesCount = (await db.select({ id: courses.id }).from(courses)).length;
 
     res.json({
-      tenantUuid: '29bd31a1-ab03-4ade-a1c2',
+      courseCount: allCoursesCount,
+      classCount: allClasses.length,
       classHeadcounts: allClasses.map((c) => ({
         name: c.name,
         shortName: c.name.length > 26 ? `${c.name.slice(0, 24)}...` : c.name,
@@ -376,7 +885,7 @@ app.get('/api/analytics/global', requireAuth, async (req: AuthRequest, res) => {
         { name: 'Pass', value: passCount, color: '#22C55E' },
         { name: 'Fail', value: failCount, color: '#EF4444' },
       ],
-      topScoresByModule: allAttempts.slice(0, 10),
+      topScoresByModule: submitted.slice(0, 10),
       averageScores: allGrades.map((g) => ({
         email: g.email,
         fullName: g.fullName,
@@ -425,6 +934,70 @@ app.get('/api/courses/:courseId/assistants', requireAuth, async (req: AuthReques
   } catch (error) {
     console.error('GET /api/courses/:courseId/assistants failed:', error);
     res.status(500).json({ error: 'Không thể tải danh sách trợ giảng.' });
+  }
+});
+
+app.post('/api/courses/:courseId/assistants', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được tạo trợ giảng.' });
+      return;
+    }
+    const courseId = Number(req.params.courseId);
+    if (!Number.isInteger(courseId) || courseId <= 0) {
+      res.status(400).json({ error: 'Mã học phần không hợp lệ.' });
+      return;
+    }
+
+    const { title, description, readingHtml } = req.body as {
+      title?: string;
+      description?: string;
+      readingHtml?: string;
+    };
+
+    const trimmedTitle = (title ?? '').trim();
+    const trimmedDesc = (description ?? '').trim();
+    if (!trimmedTitle) {
+      res.status(400).json({ error: 'Vui lòng nhập tên trợ giảng / bài học.' });
+      return;
+    }
+
+    const existingAssts = await listCourseAssistants(courseId);
+    const [created] = await db
+      .insert(assistants)
+      .values({
+        courseId,
+        title: trimmedTitle,
+        description: trimmedDesc || trimmedTitle,
+        sortOrder: existingAssts.length + 1,
+        readingHtml: typeof readingHtml === 'string' ? readingHtml : '',
+      })
+      .returning();
+
+    await db.insert(assistantItems).values({
+      assistantId: created.id,
+      itemType: 'slide',
+      sortOrder: 1,
+      displayLabel: '1',
+      title: `Tổng quan: ${trimmedTitle}`,
+      audioDurationSec: 25,
+      transcript: `Chào mừng bạn đến với bài học ${trimmedTitle}. ${trimmedDesc || ''}`.trim(),
+      slidePayload: {
+        theme: 'cover',
+        moduleTag: 'BÀI HỌC MỚI',
+        sessionTag: 'AI TRỢ GIẢNG',
+        headline: trimmedTitle,
+        subtitle: trimmedDesc || 'Nội dung bài giảng tương tác',
+        kicker: 'CHƯƠNG TRÌNH ĐÀO TẠO AI TRỢ GIẢNG',
+        pageTag: '01 / 01',
+      },
+    });
+
+    res.status(201).json({ assistant: created });
+  } catch (error) {
+    console.error('POST /api/courses/:courseId/assistants failed:', error);
+    res.status(500).json({ error: 'Không thể tạo trợ giảng mới.' });
   }
 });
 
@@ -490,6 +1063,52 @@ app.patch('/api/assistants/:assistantId', requireAuth, async (req: AuthRequest, 
   }
 });
 
+app.delete('/api/assistants/:assistantId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa trợ giảng.' });
+      return;
+    }
+    const assistantId = Number(req.params.assistantId);
+    if (!Number.isInteger(assistantId) || assistantId <= 0) {
+      res.status(400).json({ error: 'Mã trợ giảng không hợp lệ.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(assistants)
+      .where(eq(assistants.id, assistantId))
+      .limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy trợ giảng.' });
+      return;
+    }
+
+    await db.delete(assistants).where(eq(assistants.id, assistantId));
+
+    if (existing.materialId) {
+      const remaining = await db
+        .select({ id: assistants.id })
+        .from(assistants)
+        .where(eq(assistants.materialId, existing.materialId))
+        .limit(1);
+      if (remaining.length === 0) {
+        await db
+          .update(materials)
+          .set({ ingestionStatus: 'uploaded' })
+          .where(eq(materials.id, existing.materialId));
+      }
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/assistants/:assistantId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa trợ giảng.' });
+  }
+});
+
 // ==========================================
 // AI SLIDE LECTURE, TTS, PROGRESS & CHAT
 // ==========================================
@@ -519,6 +1138,7 @@ app.post('/api/items/:itemId/progress', requireAuth, async (req: AuthRequest, re
       return;
     }
     await markSlideCompleted(user.id, Number(assistantId), itemId);
+    await syncStudentCourseGrades(user.id, Number(assistantId));
     res.json({ ok: true });
   } catch (error) {
     console.error('POST /api/items/:itemId/progress failed:', error);
@@ -535,6 +1155,182 @@ app.get('/api/items/:itemId/questions', requireAuth, async (req: AuthRequest, re
   } catch (error) {
     console.error('GET /api/items/:itemId/questions failed:', error);
     res.status(500).json({ error: 'Không thể kiểm tra câu hỏi của slide.' });
+  }
+});
+
+app.post('/api/assistants/:assistantId/items', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được thêm slide.' });
+      return;
+    }
+    const assistantId = Number(req.params.assistantId);
+    if (!Number.isInteger(assistantId) || assistantId <= 0) {
+      res.status(400).json({ error: 'Mã trợ giảng không hợp lệ.' });
+      return;
+    }
+
+    const {
+      itemType,
+      displayLabel,
+      title,
+      slidePayload,
+      audioDurationSec,
+      transcript,
+    } = req.body as {
+      itemType?: 'slide' | 'video';
+      displayLabel?: string;
+      title?: string;
+      slidePayload?: SlidePayload;
+      audioDurationSec?: number;
+      transcript?: string;
+    };
+
+    const trimmedTitle = (title ?? '').trim();
+    if (!trimmedTitle) {
+      res.status(400).json({ error: 'Vui lòng nhập tiêu đề slide.' });
+      return;
+    }
+
+    const existingItems = await db
+      .select({ id: assistantItems.id, sortOrder: assistantItems.sortOrder })
+      .from(assistantItems)
+      .where(eq(assistantItems.assistantId, assistantId))
+      .orderBy(asc(assistantItems.sortOrder));
+
+    const nextSort =
+      existingItems.length > 0 ? existingItems[existingItems.length - 1].sortOrder + 1 : 1;
+    const label = (displayLabel ?? '').trim() || String(existingItems.length + 1);
+    const payload: SlidePayload = {
+      theme: itemType === 'video' ? 'video' : (slidePayload?.theme ?? 'objectives'),
+      ...slidePayload,
+      headline: slidePayload?.headline?.trim() || trimmedTitle,
+      pageTag:
+        slidePayload?.pageTag?.trim() ||
+        `${String(existingItems.length + 1).padStart(2, '0')} / ${String(existingItems.length + 1).padStart(2, '0')}`,
+    };
+
+    const [created] = await db
+      .insert(assistantItems)
+      .values({
+        assistantId,
+        itemType: itemType === 'video' ? 'video' : 'slide',
+        sortOrder: nextSort,
+        displayLabel: label,
+        title: trimmedTitle,
+        slidePayload: payload,
+        audioDurationSec: Math.max(5, Math.min(3600, Number(audioDurationSec) || 25)),
+        transcript: (transcript ?? '').trim() || trimmedTitle,
+      })
+      .returning();
+
+    res.status(201).json({ item: { ...created, completed: false, questionCount: 0 } });
+  } catch (error) {
+    console.error('POST /api/assistants/:assistantId/items failed:', error);
+    res.status(500).json({ error: 'Không thể thêm slide mới.' });
+  }
+});
+
+app.patch('/api/items/:itemId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được sửa slide.' });
+      return;
+    }
+    const itemId = Number(req.params.itemId);
+    if (!Number.isInteger(itemId) || itemId <= 0) {
+      res.status(400).json({ error: 'Mã slide không hợp lệ.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(assistantItems)
+      .where(eq(assistantItems.id, itemId))
+      .limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy slide.' });
+      return;
+    }
+
+    const {
+      itemType,
+      displayLabel,
+      title,
+      slidePayload,
+      audioDurationSec,
+      transcript,
+    } = req.body as {
+      itemType?: 'slide' | 'video';
+      displayLabel?: string;
+      title?: string;
+      slidePayload?: SlidePayload;
+      audioDurationSec?: number;
+      transcript?: string;
+    };
+
+    const nextTitle = typeof title === 'string' && title.trim() ? title.trim() : existing.title;
+    const nextType = itemType === 'video' ? 'video' : itemType === 'slide' ? 'slide' : existing.itemType;
+
+    const [updated] = await db
+      .update(assistantItems)
+      .set({
+        itemType: nextType,
+        displayLabel:
+          typeof displayLabel === 'string' && displayLabel.trim()
+            ? displayLabel.trim()
+            : existing.displayLabel,
+        title: nextTitle,
+        slidePayload: slidePayload ? { ...existing.slidePayload, ...slidePayload } : existing.slidePayload,
+        audioDurationSec:
+          audioDurationSec !== undefined
+            ? Math.max(5, Math.min(3600, Number(audioDurationSec) || existing.audioDurationSec))
+            : existing.audioDurationSec,
+        transcript:
+          typeof transcript === 'string' && transcript.trim()
+            ? transcript.trim()
+            : existing.transcript,
+      })
+      .where(eq(assistantItems.id, itemId))
+      .returning();
+
+    ttsCache.delete(itemId);
+    res.json({ item: updated });
+  } catch (error) {
+    console.error('PATCH /api/items/:itemId failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật slide.' });
+  }
+});
+
+app.delete('/api/items/:itemId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa slide.' });
+      return;
+    }
+    const itemId = Number(req.params.itemId);
+    if (!Number.isInteger(itemId) || itemId <= 0) {
+      res.status(400).json({ error: 'Mã slide không hợp lệ.' });
+      return;
+    }
+
+    const deleted = await db
+      .delete(assistantItems)
+      .where(eq(assistantItems.id, itemId))
+      .returning({ id: assistantItems.id });
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy slide.' });
+      return;
+    }
+
+    ttsCache.delete(itemId);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/items/:itemId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa slide.' });
   }
 });
 
@@ -624,6 +1420,20 @@ app.get('/api/assistants/:assistantId/chat', requireAuth, async (req: AuthReques
   }
 });
 
+app.delete('/api/assistants/:assistantId/chat', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    const assistantId = Number(req.params.assistantId);
+    await db
+      .delete(chatMessages)
+      .where(and(eq(chatMessages.assistantId, assistantId), eq(chatMessages.userId, user.id)));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/assistants/:assistantId/chat failed:', error);
+    res.status(500).json({ error: 'Không thể xóa lịch sử trò chuyện.' });
+  }
+});
+
 app.post('/api/assistants/:assistantId/chat', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await resolveCurrentUser(req);
@@ -678,12 +1488,18 @@ app.post('/api/assistants/:assistantId/chat', requireAuth, async (req: AuthReque
       })
       .returning();
 
-    const systemInstruction = `Bạn là AI TRỢ GIẢNG chuyên môn cho khóa đào tạo "Ứng dụng AI và phân tích dữ liệu nâng cao - AgriBank (Version 2)".
+    const [course] = await db
+      .select({ title: courses.title, description: courses.description })
+      .from(courses)
+      .where(eq(courses.id, asst.courseId))
+      .limit(1);
+
+    const systemInstruction = `Bạn là AI TRỢ GIẢNG chuyên môn cho học phần "${course?.title ?? 'Đào tạo trực tuyến'}"${course?.description ? ` (${course.description})` : ''}.
 Bài học hiện tại: ${asst.title} (${asst.description}).
 ${slideContext}
 
 Nguyên tắc trả lời:
-- Trả lời bằng tiếng Việt rõ ràng, súc tích, có ví dụ thực tế trong bối cảnh ngân hàng Agribank (kiểm toán nội bộ, Thông tư 41, hợp đồng tín dụng, OCR tài liệu tiếng Việt, RAG) khi phù hợp.
+- Trả lời bằng tiếng Việt rõ ràng, súc tích, dễ hiểu kèm ví dụ minh họa phù hợp với nội dung bài học.
 - Bám sát nội dung slide và bài giảng; nêu rõ nếu thông tin nằm ngoài slide.
 - Dùng cấu trúc gạch đầu dòng dễ đọc, tránh dài dòng.`;
 
@@ -837,6 +1653,8 @@ app.post('/api/attempts/:attemptId/submit', requireAuth, async (req: AuthRequest
       .where(eq(quizAttempts.id, attempt.id))
       .returning();
 
+    await syncStudentCourseGrades(user.id, attempt.assistantId);
+
     res.json({ attempt: updated, review });
   } catch (error) {
     console.error('POST /api/attempts/:attemptId/submit failed:', error);
@@ -882,6 +1700,190 @@ app.get('/api/assistants/:assistantId/questions', requireAuth, async (req: AuthR
   }
 });
 
+app.post('/api/assistants/:assistantId/questions', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được thêm câu hỏi.' });
+      return;
+    }
+    const assistantId = Number(req.params.assistantId);
+    if (!Number.isInteger(assistantId) || assistantId <= 0) {
+      res.status(400).json({ error: 'Mã trợ giảng không hợp lệ.' });
+      return;
+    }
+
+    const {
+      assistantItemId,
+      questionSetTitle,
+      stem,
+      options,
+      correctOption,
+      explanation,
+    } = req.body as {
+      assistantItemId?: number | null;
+      questionSetTitle?: string;
+      stem?: string;
+      options?: QuestionOption[];
+      correctOption?: 'A' | 'B' | 'C' | 'D';
+      explanation?: string;
+    };
+
+    const trimmedStem = (stem ?? '').trim();
+    if (!trimmedStem || !Array.isArray(options) || options.length !== 4) {
+      res.status(400).json({ error: 'Vui lòng nhập nội dung câu hỏi và đủ 4 đáp án A, B, C, D.' });
+      return;
+    }
+
+    const validCorrect =
+      correctOption === 'A' ||
+      correctOption === 'B' ||
+      correctOption === 'C' ||
+      correctOption === 'D'
+        ? correctOption
+        : 'A';
+
+    const cleanOptions: QuestionOption[] = (['A', 'B', 'C', 'D'] as const).map((key, idx) => {
+      const found = options.find((o) => o.key === key) ?? options[idx];
+      return { key, text: (found?.text ?? '').trim() || `Lựa chọn ${key}` };
+    });
+
+    const [created] = await db
+      .insert(questions)
+      .values({
+        assistantId,
+        assistantItemId: assistantItemId ? Number(assistantItemId) : null,
+        questionSetTitle: (questionSetTitle ?? '').trim() || 'Bộ đề tiêu chuẩn',
+        stem: trimmedStem,
+        options: cleanOptions,
+        correctOption: validCorrect,
+        explanation: (explanation ?? '').trim() || 'Đáp án được xác định theo nội dung bài giảng.',
+      })
+      .returning();
+
+    res.status(201).json({ question: created });
+  } catch (error) {
+    console.error('POST /api/assistants/:assistantId/questions failed:', error);
+    res.status(500).json({ error: 'Không thể tạo câu hỏi mới.' });
+  }
+});
+
+app.patch('/api/questions/:questionId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được sửa câu hỏi.' });
+      return;
+    }
+    const questionId = Number(req.params.questionId);
+    if (!Number.isInteger(questionId) || questionId <= 0) {
+      res.status(400).json({ error: 'Mã câu hỏi không hợp lệ.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(questions)
+      .where(eq(questions.id, questionId))
+      .limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy câu hỏi.' });
+      return;
+    }
+
+    const {
+      assistantItemId,
+      questionSetTitle,
+      stem,
+      options,
+      correctOption,
+      explanation,
+    } = req.body as {
+      assistantItemId?: number | null;
+      questionSetTitle?: string;
+      stem?: string;
+      options?: QuestionOption[];
+      correctOption?: 'A' | 'B' | 'C' | 'D';
+      explanation?: string;
+    };
+
+    const nextOptions: QuestionOption[] =
+      Array.isArray(options) && options.length === 4
+        ? (['A', 'B', 'C', 'D'] as const).map((key, idx) => {
+            const found = options.find((o) => o.key === key) ?? options[idx];
+            return { key, text: (found?.text ?? '').trim() || `Lựa chọn ${key}` };
+          })
+        : existing.options;
+
+    const nextCorrect =
+      correctOption === 'A' ||
+      correctOption === 'B' ||
+      correctOption === 'C' ||
+      correctOption === 'D'
+        ? correctOption
+        : existing.correctOption;
+
+    const [updated] = await db
+      .update(questions)
+      .set({
+        assistantItemId:
+          assistantItemId === undefined
+            ? existing.assistantItemId
+            : assistantItemId
+              ? Number(assistantItemId)
+              : null,
+        questionSetTitle:
+          typeof questionSetTitle === 'string' && questionSetTitle.trim()
+            ? questionSetTitle.trim()
+            : existing.questionSetTitle,
+        stem: typeof stem === 'string' && stem.trim() ? stem.trim() : existing.stem,
+        options: nextOptions,
+        correctOption: nextCorrect,
+        explanation:
+          typeof explanation === 'string' && explanation.trim()
+            ? explanation.trim()
+            : existing.explanation,
+      })
+      .where(eq(questions.id, questionId))
+      .returning();
+
+    res.json({ question: updated });
+  } catch (error) {
+    console.error('PATCH /api/questions/:questionId failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật câu hỏi.' });
+  }
+});
+
+app.delete('/api/questions/:questionId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa câu hỏi.' });
+      return;
+    }
+    const questionId = Number(req.params.questionId);
+    if (!Number.isInteger(questionId) || questionId <= 0) {
+      res.status(400).json({ error: 'Mã câu hỏi không hợp lệ.' });
+      return;
+    }
+
+    const deleted = await db
+      .delete(questions)
+      .where(eq(questions.id, questionId))
+      .returning({ id: questions.id });
+
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy câu hỏi.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/questions/:questionId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa câu hỏi.' });
+  }
+});
+
 app.get('/api/assistants/:assistantId/cold-call', requireAuth, async (req: AuthRequest, res) => {
   try {
     await resolveCurrentUser(req);
@@ -901,15 +1903,25 @@ app.post('/api/cold-call/assign', requireAuth, async (req: AuthRequest, res) => 
       res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được giao câu hỏi trực tiếp trên lớp.' });
       return;
     }
-    const { assistantId, classId, questionId, targetUserId, targetLabel, durationSec } =
-      req.body as {
-        assistantId: number;
-        classId: number;
-        questionId: number;
-        targetUserId?: number | null;
-        targetLabel: string;
-        durationSec: number;
-      };
+    const {
+      assistantId,
+      classId,
+      questionId,
+      targetUserId,
+      targetLabel,
+      durationSec,
+      recordedOption,
+      optionCounts: customOptionCounts,
+    } = req.body as {
+      assistantId: number;
+      classId: number;
+      questionId: number;
+      targetUserId?: number | null;
+      targetLabel: string;
+      durationSec: number;
+      recordedOption?: 'A' | 'B' | 'C' | 'D' | null;
+      optionCounts?: Partial<Record<'A' | 'B' | 'C' | 'D', number>>;
+    };
 
     const [q] = await db
       .select()
@@ -921,24 +1933,20 @@ app.post('/api/cold-call/assign', requireAuth, async (req: AuthRequest, res) => 
       return;
     }
 
-    const [cls] = await db
-      .select()
-      .from(classes)
-      .where(eq(classes.id, Number(classId)))
-      .limit(1);
+    const optionCounts: Record<'A' | 'B' | 'C' | 'D', number> = {
+      A: Math.max(0, Number(customOptionCounts?.A) || 0),
+      B: Math.max(0, Number(customOptionCounts?.B) || 0),
+      C: Math.max(0, Number(customOptionCounts?.C) || 0),
+      D: Math.max(0, Number(customOptionCounts?.D) || 0),
+    };
 
-    const isAllClass = !targetUserId;
-    const total = isAllClass ? Math.max(12, Math.round((cls?.studentCount ?? 40) * 0.78)) : 1;
-    const correct = isAllClass ? Math.round(total * 0.76) : 1;
-    const wrong = Math.max(0, total - correct);
+    if (recordedOption === 'A' || recordedOption === 'B' || recordedOption === 'C' || recordedOption === 'D') {
+      optionCounts[recordedOption] += 1;
+    }
 
-    const optionCounts: Record<'A' | 'B' | 'C' | 'D', number> = { A: 0, B: 0, C: 0, D: 0 };
     const correctKey = (q.correctOption as 'A' | 'B' | 'C' | 'D') || 'A';
-    optionCounts[correctKey] = correct;
-    const otherKeys = (['A', 'B', 'C', 'D'] as const).filter((k) => k !== correctKey);
-    otherKeys.forEach((k, idx) => {
-      optionCounts[k] = idx === 0 ? Math.ceil(wrong * 0.5) : Math.floor(wrong * 0.25);
-    });
+    const total = optionCounts.A + optionCounts.B + optionCounts.C + optionCounts.D;
+    const correct = optionCounts[correctKey];
 
     const [session] = await db
       .insert(coldCallSessions)
@@ -959,6 +1967,87 @@ app.post('/api/cold-call/assign', requireAuth, async (req: AuthRequest, res) => 
   } catch (error) {
     console.error('POST /api/cold-call/assign failed:', error);
     res.status(500).json({ error: 'Không thể giao câu hỏi trên lớp.' });
+  }
+});
+
+app.patch('/api/cold-call/:sessionId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được cập nhật kết quả gọi trả lời.' });
+      return;
+    }
+    const sessionId = Number(req.params.sessionId);
+    const [existing] = await db
+      .select()
+      .from(coldCallSessions)
+      .where(eq(coldCallSessions.id, sessionId))
+      .limit(1);
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy phiên gọi trả lời.' });
+      return;
+    }
+    const [q] = await db
+      .select()
+      .from(questions)
+      .where(eq(questions.id, existing.questionId))
+      .limit(1);
+
+    const body = req.body as {
+      optionCounts?: Partial<Record<'A' | 'B' | 'C' | 'D', number>>;
+      recordedOption?: 'A' | 'B' | 'C' | 'D';
+    };
+
+    const nextCounts: Record<'A' | 'B' | 'C' | 'D', number> = {
+      A: body.optionCounts?.A !== undefined ? Math.max(0, Number(body.optionCounts.A) || 0) : existing.optionCounts.A,
+      B: body.optionCounts?.B !== undefined ? Math.max(0, Number(body.optionCounts.B) || 0) : existing.optionCounts.B,
+      C: body.optionCounts?.C !== undefined ? Math.max(0, Number(body.optionCounts.C) || 0) : existing.optionCounts.C,
+      D: body.optionCounts?.D !== undefined ? Math.max(0, Number(body.optionCounts.D) || 0) : existing.optionCounts.D,
+    };
+
+    if (
+      body.recordedOption === 'A' ||
+      body.recordedOption === 'B' ||
+      body.recordedOption === 'C' ||
+      body.recordedOption === 'D'
+    ) {
+      nextCounts[body.recordedOption] = (nextCounts[body.recordedOption] ?? 0) + 1;
+    }
+
+    const correctKey = (q?.correctOption as 'A' | 'B' | 'C' | 'D') || 'A';
+    const total = nextCounts.A + nextCounts.B + nextCounts.C + nextCounts.D;
+    const correct = nextCounts[correctKey];
+
+    const [updated] = await db
+      .update(coldCallSessions)
+      .set({
+        optionCounts: nextCounts,
+        totalResponded: total,
+        correctResponded: correct,
+      })
+      .where(eq(coldCallSessions.id, sessionId))
+      .returning();
+
+    res.json({ session: updated });
+  } catch (error) {
+    console.error('PATCH /api/cold-call/:sessionId failed:', error);
+    res.status(500).json({ error: 'Không thể cập nhật kết quả gọi trả lời.' });
+  }
+});
+
+app.delete('/api/cold-call/:sessionId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa thống kê gọi trả lời.' });
+      return;
+    }
+    const sessionId = Number(req.params.sessionId);
+    await db.delete(coldCallSessions).where(eq(coldCallSessions.id, sessionId));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/cold-call/:sessionId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa thống kê gọi trả lời.' });
   }
 });
 
@@ -1043,6 +2132,29 @@ app.patch('/api/chat-feedback/:feedbackId', requireAuth, async (req: AuthRequest
   }
 });
 
+app.delete('/api/chat-feedback/:feedbackId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa phản hồi Chat AI.' });
+      return;
+    }
+    const feedbackId = Number(req.params.feedbackId);
+    const deleted = await db
+      .delete(chatFeedback)
+      .where(eq(chatFeedback.id, feedbackId))
+      .returning({ id: chatFeedback.id });
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy phản hồi.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/chat-feedback/:feedbackId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa phản hồi.' });
+  }
+});
+
 // ==========================================
 // GRADEBOOK & EXPORT
 // ==========================================
@@ -1079,6 +2191,51 @@ app.patch('/api/courses/:courseId/grades', requireAuth, async (req: AuthRequest,
   } catch (error) {
     console.error('PATCH /api/courses/:courseId/grades failed:', error);
     res.status(500).json({ error: 'Không thể lưu điểm số.' });
+  }
+});
+
+app.post('/api/courses/:courseId/grades/sync', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được đồng bộ bảng điểm.' });
+      return;
+    }
+    const courseId = Number(req.params.courseId);
+    const classId = Number((req.body as { classId?: number })?.classId);
+    if (!Number.isInteger(courseId) || !Number.isInteger(classId) || classId <= 0) {
+      res.status(400).json({ error: 'Mã học phần hoặc mã lớp không hợp lệ.' });
+      return;
+    }
+    const result = await syncClassStudentsToCourseGrades(courseId, classId);
+    res.json(result);
+  } catch (error) {
+    console.error('POST /api/courses/:courseId/grades/sync failed:', error);
+    res.status(500).json({ error: 'Không thể đồng bộ sinh viên vào bảng điểm.' });
+  }
+});
+
+app.delete('/api/courses/:courseId/grades/:gradeId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveCurrentUser(req);
+    if (!isInstructorOrAdmin(user.activeRole)) {
+      res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa dòng điểm.' });
+      return;
+    }
+    const courseId = Number(req.params.courseId);
+    const gradeId = Number(req.params.gradeId);
+    const deleted = await db
+      .delete(gradeRecords)
+      .where(and(eq(gradeRecords.id, gradeId), eq(gradeRecords.courseId, courseId)))
+      .returning({ id: gradeRecords.id });
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy bản ghi điểm.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/courses/:courseId/grades/:gradeId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa bản ghi điểm.' });
   }
 });
 
@@ -1284,13 +2441,24 @@ app.post('/api/courses/:courseId/materials', requireAuth, async (req: AuthReques
       return;
     }
 
-    const { kind, title, description, fileName, fileSizeLabel, autoSyncAssistant } = req.body as {
+    const {
+      kind,
+      title,
+      description,
+      fileName,
+      fileSizeLabel,
+      autoSyncAssistant,
+      fileBase64,
+      mimeType,
+    } = req.body as {
       kind?: 'source' | 'ai';
       title?: string;
       description?: string;
       fileName?: string;
       fileSizeLabel?: string;
       autoSyncAssistant?: boolean;
+      fileBase64?: string;
+      mimeType?: string;
     };
 
     const trimmedTitle = typeof title === 'string' ? title.trim() : '';
@@ -1307,6 +2475,13 @@ app.post('/api/courses/:courseId/materials', requireAuth, async (req: AuthReques
       return;
     }
 
+    const stored = await saveUploadedMaterialFile(trimmedFile, fileBase64, mimeType);
+    const computedSize = stored
+      ? stored.byteLength >= 1024 * 1024
+        ? `${(stored.byteLength / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(stored.byteLength / 1024))} KB`
+      : trimmedSize || '—';
+
     const materialKind = kind === 'source' ? 'source' : 'ai';
     const [createdMaterial] = await db
       .insert(materials)
@@ -1316,7 +2491,9 @@ app.post('/api/courses/:courseId/materials', requireAuth, async (req: AuthReques
         title: trimmedTitle,
         description: trimmedDesc || null,
         fileName: trimmedFile,
-        fileSizeLabel: trimmedSize || '1.20 MB',
+        fileSizeLabel: computedSize,
+        storageKey: stored?.storageKey ?? null,
+        mimeType: stored?.mimeType ?? null,
         ingestionStatus: 'uploaded',
       })
       .returning();
@@ -1339,9 +2516,164 @@ app.post('/api/courses/:courseId/materials', requireAuth, async (req: AuthReques
     });
   } catch (error) {
     console.error('POST /api/courses/:courseId/materials failed:', error);
-    res.status(500).json({ error: 'Không thể tải lên học liệu.' });
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Không thể tải lên học liệu.',
+    });
   }
 });
+
+app.get('/api/materials/:materialId/file', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await resolveCurrentUser(req);
+    const materialId = Number(req.params.materialId);
+    if (!Number.isInteger(materialId) || materialId <= 0) {
+      res.status(400).json({ error: 'Mã học liệu không hợp lệ.' });
+      return;
+    }
+    const [mat] = await db
+      .select()
+      .from(materials)
+      .where(eq(materials.id, materialId))
+      .limit(1);
+    if (!mat || !mat.storageKey) {
+      res.status(404).json({ error: 'Tệp học liệu chưa được tải lên máy chủ.' });
+      return;
+    }
+    const fullPath = path.join(UPLOAD_DIR, path.basename(mat.storageKey));
+    const data = await fs.readFile(fullPath);
+    res.setHeader('Content-Type', mat.mimeType || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${encodeURIComponent(mat.fileName)}"`,
+    );
+    res.send(data);
+  } catch (error) {
+    console.error('GET /api/materials/:materialId/file failed:', error);
+    res.status(404).json({ error: 'Không tìm thấy tệp đính kèm.' });
+  }
+});
+
+app.patch(
+  '/api/courses/:courseId/materials/:materialId',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const user = await resolveCurrentUser(req);
+      if (!isInstructorOrAdmin(user.activeRole)) {
+        res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được sửa học liệu.' });
+        return;
+      }
+
+      const courseId = Number(req.params.courseId);
+      const materialId = Number(req.params.materialId);
+      if (!Number.isInteger(courseId) || !Number.isInteger(materialId)) {
+        res.status(400).json({ error: 'Mã học phần hoặc mã học liệu không hợp lệ.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(materials)
+        .where(and(eq(materials.id, materialId), eq(materials.courseId, courseId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Không tìm thấy học liệu.' });
+        return;
+      }
+
+      const { title, description, fileName, fileSizeLabel, fileBase64, mimeType } = req.body as {
+        title?: string;
+        description?: string;
+        fileName?: string;
+        fileSizeLabel?: string;
+        fileBase64?: string;
+        mimeType?: string;
+      };
+
+      const nextTitle =
+        typeof title === 'string' && title.trim() ? title.trim() : existing.title;
+      const nextDesc =
+        typeof description === 'string' ? description.trim() || null : existing.description;
+      const nextFileName =
+        typeof fileName === 'string' && fileName.trim() ? fileName.trim() : existing.fileName;
+
+      const stored = await saveUploadedMaterialFile(nextFileName, fileBase64, mimeType);
+      if (stored && existing.storageKey) {
+        await removeStoredMaterialFile(existing.storageKey);
+      }
+
+      const nextSize = stored
+        ? stored.byteLength >= 1024 * 1024
+          ? `${(stored.byteLength / (1024 * 1024)).toFixed(2)} MB`
+          : `${Math.max(1, Math.round(stored.byteLength / 1024))} KB`
+        : typeof fileSizeLabel === 'string' && fileSizeLabel.trim()
+          ? fileSizeLabel.trim()
+          : existing.fileSizeLabel;
+
+      const [updated] = await db
+        .update(materials)
+        .set({
+          title: nextTitle,
+          description: nextDesc,
+          fileName: nextFileName,
+          fileSizeLabel: nextSize,
+          storageKey: stored ? stored.storageKey : existing.storageKey,
+          mimeType: stored ? stored.mimeType : existing.mimeType,
+        })
+        .where(eq(materials.id, materialId))
+        .returning();
+
+      await db
+        .update(assistants)
+        .set({
+          title: nextTitle,
+          description: nextDesc || nextTitle,
+        })
+        .where(eq(assistants.materialId, materialId));
+
+      res.json({ material: updated });
+    } catch (error) {
+      console.error('PATCH /api/courses/:courseId/materials/:materialId failed:', error);
+      res.status(500).json({ error: 'Không thể cập nhật học liệu.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/courses/:courseId/materials/:materialId',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const user = await resolveCurrentUser(req);
+      if (!isInstructorOrAdmin(user.activeRole)) {
+        res.status(403).json({ error: 'Chỉ Giảng viên hoặc Quản trị viên được xóa học liệu.' });
+        return;
+      }
+
+      const courseId = Number(req.params.courseId);
+      const materialId = Number(req.params.materialId);
+      if (!Number.isInteger(courseId) || !Number.isInteger(materialId)) {
+        res.status(400).json({ error: 'Mã học phần hoặc mã học liệu không hợp lệ.' });
+        return;
+      }
+
+      const deleted = await db
+        .delete(materials)
+        .where(and(eq(materials.id, materialId), eq(materials.courseId, courseId)))
+        .returning({ id: materials.id, storageKey: materials.storageKey });
+      if (deleted.length === 0) {
+        res.status(404).json({ error: 'Không tìm thấy học liệu.' });
+        return;
+      }
+      await removeStoredMaterialFile(deleted[0].storageKey);
+
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('DELETE /api/courses/:courseId/materials/:materialId failed:', error);
+      res.status(500).json({ error: 'Không thể xóa học liệu.' });
+    }
+  },
+);
 
 app.post(
   '/api/courses/:courseId/materials/:materialId/sync-assistant',
@@ -1534,61 +2866,148 @@ app.post(
 );
 
 // ==========================================
-// COURSE MONITORING & ANALYTICS (METABASE-STYLE)
+// COURSE MONITORING & ANALYTICS (REAL DB METRICS)
 // ==========================================
 app.get('/api/courses/:courseId/analytics', requireAuth, async (req: AuthRequest, res) => {
   try {
     await resolveCurrentUser(req);
     const courseId = Number(req.params.courseId);
+    const [course] = await db
+      .select({ id: courses.id, code: courses.code })
+      .from(courses)
+      .where(eq(courses.id, courseId))
+      .limit(1);
+
     const grades = await listCourseGrades(courseId);
     const assts = await listCourseAssistants(courseId);
     const courseClassesList = await listCourseClasses(courseId);
+    const asstIds = assts.map((a) => a.id);
 
-    const scoreDistribution = [
-      { score: 3, count: 4 },
-      { score: 4, count: 12 },
-      { score: 5, count: 24 },
-      { score: 6, count: 38 },
-      { score: 7, count: 49 },
-      { score: 8, count: 68 },
-      { score: 9, count: 44 },
-      { score: 10, count: 21 },
-    ];
+    const [courseSlides, progressRows, submittedAttempts] = asstIds.length
+      ? await Promise.all([
+          db
+            .select({ id: assistantItems.id, assistantId: assistantItems.assistantId })
+            .from(assistantItems)
+            .where(inArray(assistantItems.assistantId, asstIds)),
+          db
+            .select({
+              assistantId: slideProgress.assistantId,
+              userId: slideProgress.userId,
+              itemId: slideProgress.assistantItemId,
+            })
+            .from(slideProgress)
+            .where(inArray(slideProgress.assistantId, asstIds)),
+          db
+            .select({
+              assistantId: quizAttempts.assistantId,
+              userId: quizAttempts.userId,
+              score: quizAttempts.score,
+              fullName: users.fullName,
+              email: users.email,
+              className: classes.name,
+            })
+            .from(quizAttempts)
+            .innerJoin(users, eq(quizAttempts.userId, users.id))
+            .leftJoin(classes, eq(quizAttempts.classId, classes.id))
+            .where(
+              and(inArray(quizAttempts.assistantId, asstIds), eq(quizAttempts.status, 'submitted')),
+            )
+            .orderBy(desc(quizAttempts.score)),
+        ])
+      : [[], [], []];
 
-    const progressByAssistant = assts.slice(0, 9).map((a, idx) => {
-      const done = Math.max(18, 92 - idx * 8);
+    // Score distribution 0-10 from real grades & quiz attempts
+    const scoreBuckets = new Map<number, number>();
+    for (let s = 0; s <= 10; s += 1) scoreBuckets.set(s, 0);
+    const scoreSource =
+      submittedAttempts.length > 0
+        ? submittedAttempts.map((a) => a.score)
+        : grades.map((g) => g.quizAvgScore);
+    for (const val of scoreSource) {
+      const bucket = Math.max(0, Math.min(10, Math.round(val)));
+      scoreBuckets.set(bucket, (scoreBuckets.get(bucket) ?? 0) + 1);
+    }
+    const scoreDistribution = Array.from(scoreBuckets.entries())
+      .filter(([, count]) => count > 0 || scoreSource.length === 0)
+      .map(([score, count]) => ({ score, count }));
+
+    // Real progress per assistant across enrolled students
+    const totalEnrolledStudents = Math.max(1, grades.length);
+    const progressByAssistant = assts.map((a) => {
+      const slideCount = courseSlides.filter((s) => s.assistantId === a.id).length;
+      if (slideCount === 0 || grades.length === 0) {
+        return { name: a.title, donePct: 0, remainingPct: 100 };
+      }
+      const doneCount = progressRows.filter((p) => p.assistantId === a.id).length;
+      const donePct = Math.min(
+        100,
+        Math.round((doneCount / (slideCount * totalEnrolledStudents)) * 100),
+      );
       return {
         name: a.title,
-        donePct: done,
-        remainingPct: 100 - done,
+        donePct,
+        remainingPct: 100 - donePct,
       };
     });
 
-    const quizCompletion = [
-      { name: 'Đã làm', value: 78, color: '#22C55E' },
-      { name: 'Chưa làm', value: 22, color: '#94A3B8' },
-    ];
+    // Real quiz completion rate
+    const attemptedUserIds = new Set(submittedAttempts.map((a) => a.userId));
+    const totalStudentsForQuiz = grades.length;
+    const doneStudentsCount =
+      totalStudentsForQuiz > 0
+        ? grades.filter((g) => attemptedUserIds.has(g.userId) || g.quizAvgScore > 0).length
+        : attemptedUserIds.size;
+    const quizDonePct =
+      totalStudentsForQuiz > 0
+        ? Math.round((doneStudentsCount / totalStudentsForQuiz) * 100)
+        : doneStudentsCount > 0
+          ? 100
+          : 0;
+    const quizCompletion =
+      totalStudentsForQuiz === 0 && doneStudentsCount === 0
+        ? []
+        : [
+            { name: 'Đã làm', value: quizDonePct, color: '#22C55E' },
+            { name: 'Chưa làm', value: Math.max(0, 100 - quizDonePct), color: '#94A3B8' },
+          ];
 
-    const classAverages = courseClassesList.map((cls, idx) => ({
-      className: cls.name,
-      shortName: cls.name.length > 22 ? `${cls.name.slice(0, 20)}...` : cls.name,
-      avgScore: idx === 0 ? 7.42 : 7.86,
-    }));
-
-    const topScores = assts.slice(0, 8).map((a, idx) => {
-      const topStudent = grades[idx % Math.max(1, grades.length)];
+    // Real class averages from gradeRecords
+    const classAverages = courseClassesList.map((cls) => {
+      const clsGrades = grades.filter((g) => g.classId === cls.id);
+      const avg =
+        clsGrades.length > 0
+          ? Number(
+              (
+                clsGrades.reduce((sum, g) => sum + (g.selfStudyScore + g.quizAvgScore) / 2, 0) /
+                clsGrades.length
+              ).toFixed(2),
+            )
+          : 0;
       return {
-        assistantTitle: a.title,
-        className: topStudent?.className ?? 'ArgiBank',
-        fullName: topStudent?.fullName ?? 'Phan Thùy Dung',
-        email: topStudent?.email ?? 'phanthuydung95@gmail.com',
-        highestScore: idx % 3 === 1 ? 9.34 : 10,
+        className: cls.name,
+        shortName: cls.name.length > 22 ? `${cls.name.slice(0, 20)}...` : cls.name,
+        avgScore: avg,
       };
     });
+
+    // Real top scores per assistant from submittedAttempts
+    const topScores = assts
+      .map((a) => {
+        const best = submittedAttempts.find((att) => att.assistantId === a.id);
+        if (!best) return null;
+        return {
+          assistantTitle: a.title,
+          className: best.className ?? 'Chưa phân lớp',
+          fullName: best.fullName,
+          email: best.email,
+          highestScore: best.score,
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => row !== null);
 
     res.json({
-      tenantUuid: '29bd31a1-ab03-4ade-a1c2',
-      courseUuid: '8062ab7d-fbfb-4c63-9697-b650efcd03926',
+      courseCode: course?.code ?? String(courseId),
+      classes: courseClassesList,
       scoreDistribution,
       progressByAssistant,
       quizCompletion,
@@ -1599,10 +3018,13 @@ app.get('/api/courses/:courseId/analytics', requireAuth, async (req: AuthRequest
         fullName: g.fullName,
         email: g.email,
         className: g.className,
-        assistantTitle: assts[0]?.title ?? 'Module 3 - Bài 01',
+        assistantTitle: assts.length > 0 ? `${assts.length} bài học` : 'Chưa có bài học',
         totalSlides: g.totalSlides,
         completedSlides: g.slidesCompleted,
-        progressPct: Number(((g.slidesCompleted / Math.max(1, g.totalSlides)) * 100).toFixed(2)),
+        progressPct:
+          g.totalSlides > 0
+            ? Number(((g.slidesCompleted / g.totalSlides) * 100).toFixed(2))
+            : 0,
         selfStudyScore: g.selfStudyScore,
         quizAvgScore: g.quizAvgScore,
       })),

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Menu } from 'lucide-react';
 import { auth, authFetch, logOut } from './lib/firebase.ts';
 import { CircuitSvgOverlay } from './components/CircuitBackdrop.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
@@ -73,6 +73,45 @@ export default function App() {
   const [lectureAssistant, setLectureAssistant] = useState<AssistantItemSummary | null>(null);
   const [exerciseAssistant, setExerciseAssistant] = useState<AssistantItemSummary | null>(null);
   const [readingAssistant, setReadingAssistant] = useState<AssistantItemSummary | null>(null);
+  const [assistantSettings, setAssistantSettings] = useState<{
+    autoTrack: boolean;
+    strictQuizTab: boolean;
+  }>({ autoTrack: true, strictQuizTab: true });
+
+  // Load persisted assistant settings when selectedCourse changes
+  useEffect(() => {
+    if (!selectedCourse) return;
+    try {
+      const raw = localStorage.getItem(`trogiang_settings_${selectedCourse.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { autoTrack?: boolean; strictQuizTab?: boolean };
+        setAssistantSettings({
+          autoTrack: parsed.autoTrack ?? true,
+          strictQuizTab: parsed.strictQuizTab ?? true,
+        });
+        return;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    setAssistantSettings({ autoTrack: true, strictQuizTab: true });
+  }, [selectedCourse?.id]);
+
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const handleSaveAssistantSettings = (next: {
+    autoTrack: boolean;
+    strictQuizTab: boolean;
+  }) => {
+    setAssistantSettings(next);
+    if (selectedCourse) {
+      try {
+        localStorage.setItem(`trogiang_settings_${selectedCourse.id}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -265,6 +304,13 @@ export default function App() {
     return Array.isArray(data.students) ? data.students : [];
   }, []);
 
+  const handleGetCourseClassIds = async (courseId: number): Promise<number[]> => {
+    const res = await authFetch(`/api/courses/${courseId}`);
+    const data = await res.json();
+    if (!res.ok || !Array.isArray(data.classes)) return [];
+    return data.classes.map((c: ClassItem) => c.id);
+  };
+
   const handleCreateCourse = async (payload: {
     code: string;
     semester: string;
@@ -279,6 +325,38 @@ export default function App() {
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || 'Không thể tạo học phần mới.');
+    }
+    await loadCourses();
+  };
+
+  const handleUpdateCourse = async (
+    courseId: number,
+    payload: {
+      code: string;
+      semester: string;
+      title: string;
+      description: string;
+      classIds: number[];
+    },
+  ) => {
+    const res = await authFetch(`/api/courses/${courseId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật học phần.');
+    }
+    await loadCourses();
+  };
+
+  const handleDeleteCourse = async (courseId: number) => {
+    const res = await authFetch(`/api/courses/${courseId}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể xóa học phần.');
     }
     await loadCourses();
   };
@@ -299,6 +377,79 @@ export default function App() {
     await loadClasses();
   };
 
+  const handleUpdateClass = async (
+    classId: number,
+    payload: {
+      name: string;
+      description: string;
+      studentCount: number;
+    },
+  ) => {
+    const res = await authFetch(`/api/classes/${classId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật lớp học.');
+    }
+    await loadClasses();
+  };
+
+  const handleDeleteClass = async (classId: number) => {
+    const res = await authFetch(`/api/classes/${classId}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể xóa lớp học.');
+    }
+    await loadClasses();
+  };
+
+  const handleAddClassStudent = async (
+    classId: number,
+    payload: { email: string; studentCode: string; lastName: string; firstName: string },
+  ): Promise<ClassStudent> => {
+    const res = await authFetch(`/api/classes/${classId}/students`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể thêm sinh viên vào lớp.');
+    }
+    await loadClasses();
+    return data.student;
+  };
+
+  const handleUpdateClassStudent = async (
+    classId: number,
+    userId: number,
+    payload: { email: string; studentCode: string; lastName: string; firstName: string },
+  ): Promise<ClassStudent> => {
+    const res = await authFetch(`/api/classes/${classId}/students/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật thông tin sinh viên.');
+    }
+    return data.student;
+  };
+
+  const handleDeleteClassStudent = async (classId: number, userId: number) => {
+    const res = await authFetch(`/api/classes/${classId}/students/${userId}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể xóa sinh viên khỏi lớp.');
+    }
+    await loadClasses();
+  };
+
   const handleSwitchRole = async (role: UserRole) => {
     const res = await authFetch('/api/auth/switch-role', {
       method: 'POST',
@@ -313,6 +464,19 @@ export default function App() {
     }
   };
 
+  const handleCreateAssistant = async (payload: { title: string; description: string }) => {
+    if (!selectedCourse) return;
+    const res = await authFetch(`/api/courses/${selectedCourse.id}/assistants`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể tạo trợ giảng mới.');
+    }
+    await loadCourseOverview(selectedCourse.id);
+  };
+
   const handleRenameAssistant = async (
     assistantId: number,
     title: string,
@@ -325,6 +489,15 @@ export default function App() {
     const data = await res.json();
     if (res.ok && data.assistant) {
       setAssistants((prev) => prev.map((a) => (a.id === assistantId ? data.assistant : a)));
+    }
+  };
+
+  const handleDeleteAssistant = async (assistantId: number) => {
+    const res = await authFetch(`/api/assistants/${assistantId}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setAssistants((prev) => prev.filter((a) => a.id !== assistantId));
     }
   };
 
@@ -360,6 +533,15 @@ export default function App() {
     }
   };
 
+  const handleDeleteFeedback = async (id: number) => {
+    const res = await authFetch(`/api/chat-feedback/${id}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setChatFeedback((prev) => prev.filter((item) => item.id !== id));
+    }
+  };
+
   const handleSaveGrades = async (
     updates: Array<{ id: number; selfStudyScore: number; quizAvgScore: number }>,
   ) => {
@@ -370,6 +552,29 @@ export default function App() {
     });
     if (res.ok) {
       await loadCourseGrades(selectedCourse.id, selectedGradeClassId);
+    }
+  };
+
+  const handleSyncClassGrades = async (classId: number) => {
+    if (!selectedCourse) return { syncedCount: 0 };
+    const res = await authFetch(`/api/courses/${selectedCourse.id}/grades/sync`, {
+      method: 'POST',
+      body: JSON.stringify({ classId }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      await loadCourseGrades(selectedCourse.id, classId);
+    }
+    return { syncedCount: Number(data.syncedCount ?? 0) };
+  };
+
+  const handleDeleteGrade = async (gradeId: number) => {
+    if (!selectedCourse) return;
+    const res = await authFetch(`/api/courses/${selectedCourse.id}/grades/${gradeId}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      setGrades((prev) => prev.filter((g) => g.id !== gradeId));
     }
   };
 
@@ -390,12 +595,31 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleUpdateProfile = async (payload: {
+    fullName: string;
+    studentCode: string | null;
+  }) => {
+    const res = await authFetch('/api/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật hồ sơ.');
+    }
+    if (data.user) {
+      setAppUser(data.user);
+    }
+  };
+
   const handleUploadMaterial = async (payload: {
     kind: 'source' | 'ai';
     title: string;
     description: string;
     fileName: string;
     fileSizeLabel: string;
+    fileBase64?: string;
+    mimeType?: string;
     autoSyncAssistant: boolean;
   }) => {
     if (!selectedCourse) return;
@@ -403,11 +627,70 @@ export default function App() {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể tải lên học liệu.');
+    }
+    await loadCourseMaterials(selectedCourse.id, payload.kind);
+    if (payload.kind === 'ai' || payload.autoSyncAssistant) {
+      await loadCourseOverview(selectedCourse.id);
+    }
+  };
+
+  const handleUpdateMaterial = async (
+    materialId: number,
+    kind: 'source' | 'ai',
+    payload: {
+      title: string;
+      description: string;
+      fileName: string;
+      fileSizeLabel: string;
+      fileBase64?: string;
+      mimeType?: string;
+    },
+  ) => {
+    if (!selectedCourse) return;
+    const res = await authFetch(`/api/courses/${selectedCourse.id}/materials/${materialId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật học liệu.');
+    }
+    await Promise.all([
+      loadCourseMaterials(selectedCourse.id, kind),
+      loadCourseOverview(selectedCourse.id),
+    ]);
+  };
+
+  const handleOpenMaterialFile = async (material: MaterialRecord) => {
+    const res = await authFetch(`/api/materials/${material.id}/file`);
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = material.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
+  const handleDeleteMaterial = async (materialId: number, kind: 'source' | 'ai') => {
+    if (!selectedCourse) return;
+    const res = await authFetch(`/api/courses/${selectedCourse.id}/materials/${materialId}`, {
+      method: 'DELETE',
+    });
     if (res.ok) {
-      await loadCourseMaterials(selectedCourse.id, payload.kind);
-      if (payload.kind === 'ai' || payload.autoSyncAssistant) {
-        await loadCourseOverview(selectedCourse.id);
-      }
+      await Promise.all([
+        loadCourseMaterials(selectedCourse.id, kind),
+        loadCourseOverview(selectedCourse.id),
+      ]);
     }
   };
 
@@ -484,31 +767,55 @@ export default function App() {
       (courseRoute === 'assistants' || courseRoute === 'materials-ai'));
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#F8FAFC]">
+    <div className="flex h-dvh w-screen overflow-hidden bg-[#F8FAFC]">
       <Sidebar
         user={appUser}
         selectedCourse={selectedCourse}
         globalRoute={globalRoute}
         courseRoute={courseRoute}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
         onSelectGlobalRoute={(route) => {
           setSelectedCourse(null);
           setGlobalRoute(route);
+          setMobileSidebarOpen(false);
         }}
-        onSelectCourseRoute={(route) => setCourseRoute(route)}
+        onSelectCourseRoute={(route) => {
+          setCourseRoute(route);
+          setMobileSidebarOpen(false);
+        }}
         onBackToCourses={() => {
           setSelectedCourse(null);
           setGlobalRoute('courses');
+          setMobileSidebarOpen(false);
         }}
         onSwitchRole={handleSwitchRole}
+        onUpdateProfile={handleUpdateProfile}
         onLogout={logOut}
       />
 
       <main
-        className={`relative flex-1 overflow-hidden ${
+        className={`relative flex flex-1 flex-col overflow-hidden ${
           usesCircuitBackdrop ? 'circuit-canvas' : 'bg-[#F8FAFC]'
         }`}
       >
         {usesCircuitBackdrop && <CircuitSvgOverlay />}
+
+        {/* Mobile Top Navigation Bar */}
+        <header className="relative z-20 flex items-center justify-between border-b border-white/15 bg-[#0F3C96] px-4 py-3 text-white md:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(true)}
+            className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+            aria-label="Mở menu điều hướng"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="truncate px-3 text-sm font-bold tracking-wide">
+            {selectedCourse ? selectedCourse.title : 'AI TRỢ GIẢNG'}
+          </span>
+          <div className="w-9" aria-hidden="true" />
+        </header>
 
         {globalError && (
           <div className="relative z-20 mx-6 mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -516,7 +823,7 @@ export default function App() {
           </div>
         )}
 
-        <div className="relative z-10 h-full w-full">
+        <div className="relative z-10 min-h-0 flex-1 w-full">
           {!selectedCourse ? (
             <>
               {globalRoute === 'courses' && (
@@ -526,7 +833,10 @@ export default function App() {
                   loading={coursesLoading}
                   userRole={appUser.activeRole}
                   onOpenCourse={handleOpenCourse}
+                  onGetCourseClassIds={handleGetCourseClassIds}
                   onCreateCourse={handleCreateCourse}
+                  onUpdateCourse={handleUpdateCourse}
+                  onDeleteCourse={handleDeleteCourse}
                 />
               )}
               {globalRoute === 'classes' && (
@@ -536,6 +846,11 @@ export default function App() {
                   userRole={appUser.activeRole}
                   onLoadClassStudents={handleLoadClassStudents}
                   onCreateClass={handleCreateClass}
+                  onUpdateClass={handleUpdateClass}
+                  onDeleteClass={handleDeleteClass}
+                  onAddClassStudent={handleAddClassStudent}
+                  onUpdateClassStudent={handleUpdateClassStudent}
+                  onDeleteClassStudent={handleDeleteClassStudent}
                 />
               )}
               {globalRoute === 'analytics' && (
@@ -549,10 +864,14 @@ export default function App() {
                   assistants={assistants}
                   loading={assistantsLoading}
                   userRole={appUser.activeRole}
+                  settings={assistantSettings}
+                  onSaveSettings={handleSaveAssistantSettings}
                   onOpenLecture={(a) => setLectureAssistant(a)}
                   onOpenExercise={(a) => setExerciseAssistant(a)}
                   onOpenReading={(a) => setReadingAssistant(a)}
+                  onCreateAssistant={handleCreateAssistant}
                   onRenameAssistant={handleRenameAssistant}
+                  onDeleteAssistant={handleDeleteAssistant}
                   onSyncWithSource={() => handleSyncSourceAndAssistants('both')}
                 />
               )}
@@ -570,6 +889,7 @@ export default function App() {
                   assistants={assistants}
                   loading={feedbackLoading}
                   onUpdateStatus={handleUpdateFeedbackStatus}
+                  onDeleteFeedback={handleDeleteFeedback}
                 />
               )}
               {courseRoute === 'grades' && (
@@ -580,6 +900,8 @@ export default function App() {
                   loading={gradesLoading}
                   onSelectClass={setSelectedGradeClassId}
                   onSaveGrades={handleSaveGrades}
+                  onSyncClassGrades={handleSyncClassGrades}
+                  onDeleteGrade={handleDeleteGrade}
                   onExportCsv={handleExportGradesCsv}
                 />
               )}
@@ -590,6 +912,9 @@ export default function App() {
                   loading={materialsLoading}
                   userRole={appUser.activeRole}
                   onUploadMaterial={handleUploadMaterial}
+                  onUpdateMaterial={handleUpdateMaterial}
+                  onDeleteMaterial={handleDeleteMaterial}
+                  onOpenMaterialFile={handleOpenMaterialFile}
                   onSyncSingleMaterial={handleSyncSingleMaterial}
                   onSyncAllWithAssistants={handleSyncSourceAndAssistants}
                   onGoToAssistants={() => setCourseRoute('assistants')}
@@ -602,6 +927,9 @@ export default function App() {
                   loading={materialsLoading}
                   userRole={appUser.activeRole}
                   onUploadMaterial={handleUploadMaterial}
+                  onUpdateMaterial={handleUpdateMaterial}
+                  onDeleteMaterial={handleDeleteMaterial}
+                  onOpenMaterialFile={handleOpenMaterialFile}
                   onSyncSingleMaterial={handleSyncSingleMaterial}
                   onSyncAllWithAssistants={handleSyncSourceAndAssistants}
                   onGoToAssistants={() => setCourseRoute('assistants')}
@@ -625,6 +953,7 @@ export default function App() {
           assistant={lectureAssistant}
           classes={courseClasses.length > 0 ? courseClasses : classes}
           userRole={appUser.activeRole}
+          autoTrack={assistantSettings.autoTrack}
           onClose={() => setLectureAssistant(null)}
           onLoadClassStudents={handleLoadClassStudents}
         />
@@ -635,6 +964,7 @@ export default function App() {
           assistant={exerciseAssistant}
           classes={courseClasses.length > 0 ? courseClasses : classes}
           userRole={appUser.activeRole}
+          strictQuizTab={assistantSettings.strictQuizTab}
           onClose={() => setExerciseAssistant(null)}
           onLoadClassStudents={handleLoadClassStudents}
         />

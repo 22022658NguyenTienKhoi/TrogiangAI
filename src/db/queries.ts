@@ -317,7 +317,7 @@ export async function listAssistantAttemptsSummary(assistantId: number) {
           userId: r.userId,
           studentName: r.studentName,
           email: r.email,
-          className: r.className ?? 'ArgiBank',
+          className: r.className ?? 'Chưa phân lớp',
           attemptCount: 1,
           highestScore: r.score,
           lastAttemptAt: ts,
@@ -507,5 +507,304 @@ export async function listColdCallStats(assistantId: number) {
   } catch (error) {
     console.error('Failed to load cold call stats:', error);
     throw new Error('Không thể tải thống kê gọi trả lời.', { cause: error });
+  }
+}
+
+export async function syncClassStudentsToCourseGrades(courseId: number, classId: number) {
+  const enrolled = await db
+    .select({ userId: enrollments.userId })
+    .from(enrollments)
+    .where(eq(enrollments.classId, classId));
+
+  if (enrolled.length === 0) return { syncedCount: 0 };
+
+  const courseAsstItems = await db
+    .select({ id: assistantItems.id })
+    .from(assistantItems)
+    .innerJoin(assistants, eq(assistantItems.assistantId, assistants.id))
+    .where(eq(assistants.courseId, courseId));
+
+  const totalSlides = courseAsstItems.length;
+  let syncedCount = 0;
+
+  for (const row of enrolled) {
+    const inserted = await db
+      .insert(gradeRecords)
+      .values({
+        courseId,
+        classId,
+        userId: row.userId,
+        selfStudyScore: 0,
+        quizAvgScore: 0,
+        slidesCompleted: 0,
+        totalSlides,
+      })
+      .onConflictDoNothing()
+      .returning({ id: gradeRecords.id });
+    if (inserted.length > 0) syncedCount += 1;
+  }
+
+  return { syncedCount };
+}
+
+export async function enrollStudentInClass(
+  classId: number,
+  data: {
+    email: string;
+    studentCode: string;
+    lastName: string;
+    firstName: string;
+  },
+) {
+  const email = data.email.trim().toLowerCase();
+  const studentCode = data.studentCode.trim().toUpperCase();
+  const lastName = data.lastName.trim();
+  const firstName = data.firstName.trim();
+  const fullName = [lastName, firstName].filter(Boolean).join(' ').trim() || email;
+
+  let [userRow] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  if (!userRow) {
+    const [createdUser] = await db
+      .insert(users)
+      .values({
+        uid: `student_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        email,
+        fullName,
+        studentCode,
+        activeRole: 'student',
+      })
+      .returning();
+    userRow = createdUser;
+  } else if (!userRow.studentCode && studentCode) {
+    const [updatedUser] = await db
+      .update(users)
+      .set({ studentCode })
+      .where(eq(users.id, userRow.id))
+      .returning();
+    userRow = updatedUser;
+  }
+
+  const [existingEnrollment] = await db
+    .select()
+    .from(enrollments)
+    .where(and(eq(enrollments.classId, classId), eq(enrollments.userId, userRow.id)))
+    .limit(1);
+
+  if (existingEnrollment) {
+    return { alreadyEnrolled: true as const, userId: userRow.id };
+  }
+
+  await db.insert(enrollments).values({
+    classId,
+    userId: userRow.id,
+    studentCode,
+    lastName,
+    firstName,
+  });
+
+  const [cls] = await db.select().from(classes).where(eq(classes.id, classId)).limit(1);
+  const enrolledRows = await db
+    .select({ id: enrollments.id })
+    .from(enrollments)
+    .where(eq(enrollments.classId, classId));
+
+  if (cls) {
+    const nextCount = Math.max(cls.studentCount + 1, enrolledRows.length);
+    await db.update(classes).set({ studentCount: nextCount }).where(eq(classes.id, classId));
+  }
+
+  const linkedCourses = await db
+    .select({ courseId: courseClasses.courseId })
+    .from(courseClasses)
+    .where(eq(courseClasses.classId, classId));
+
+  for (const lc of linkedCourses) {
+    await syncClassStudentsToCourseGrades(lc.courseId, classId);
+  }
+
+  return {
+    alreadyEnrolled: false as const,
+    student: {
+      userId: userRow.id,
+      email: userRow.email,
+      fullName: userRow.fullName,
+      studentCode,
+      lastName,
+      firstName,
+    },
+  };
+}
+
+export async function updateClassStudent(
+  classId: number,
+  userId: number,
+  data: {
+    email?: string;
+    studentCode?: string;
+    lastName?: string;
+    firstName?: string;
+  },
+) {
+  const [existing] = await db
+    .select()
+    .from(enrollments)
+    .where(and(eq(enrollments.classId, classId), eq(enrollments.userId, userId)))
+    .limit(1);
+
+  if (!existing) return null;
+
+  const nextStudentCode =
+    typeof data.studentCode === 'string' && data.studentCode.trim()
+      ? data.studentCode.trim().toUpperCase()
+      : existing.studentCode;
+  const nextLastName = typeof data.lastName === 'string' ? data.lastName.trim() : existing.lastName;
+  const nextFirstName =
+    typeof data.firstName === 'string' && data.firstName.trim()
+      ? data.firstName.trim()
+      : existing.firstName;
+
+  await db
+    .update(enrollments)
+    .set({
+      studentCode: nextStudentCode,
+      lastName: nextLastName,
+      firstName: nextFirstName,
+    })
+    .where(eq(enrollments.id, existing.id));
+
+  const fullName = [nextLastName, nextFirstName].filter(Boolean).join(' ').trim();
+  const userPatch: { fullName?: string; studentCode?: string; email?: string } = {
+    studentCode: nextStudentCode,
+  };
+  if (fullName) userPatch.fullName = fullName;
+  if (typeof data.email === 'string' && data.email.trim()) {
+    userPatch.email = data.email.trim().toLowerCase();
+  }
+
+  const [updatedUser] = await db
+    .update(users)
+    .set(userPatch)
+    .where(eq(users.id, userId))
+    .returning();
+
+  return {
+    userId: updatedUser.id,
+    email: updatedUser.email,
+    fullName: updatedUser.fullName,
+    studentCode: nextStudentCode,
+    lastName: nextLastName,
+    firstName: nextFirstName,
+  };
+}
+
+export async function removeClassStudent(classId: number, userId: number) {
+  const deleted = await db
+    .delete(enrollments)
+    .where(and(eq(enrollments.classId, classId), eq(enrollments.userId, userId)))
+    .returning();
+
+  if (deleted.length === 0) return false;
+
+  await db
+    .delete(gradeRecords)
+    .where(and(eq(gradeRecords.classId, classId), eq(gradeRecords.userId, userId)));
+
+  const [cls] = await db.select().from(classes).where(eq(classes.id, classId)).limit(1);
+  if (cls && cls.studentCount > 0) {
+    await db
+      .update(classes)
+      .set({ studentCount: Math.max(0, cls.studentCount - 1) })
+      .where(eq(classes.id, classId));
+  }
+
+  return true;
+}
+
+export async function syncStudentCourseGrades(userId: number, assistantId: number) {
+  const [asst] = await db
+    .select({ courseId: assistants.courseId })
+    .from(assistants)
+    .where(eq(assistants.id, assistantId))
+    .limit(1);
+  if (!asst) return;
+
+  const courseId = asst.courseId;
+  const courseAssts = await db
+    .select({ id: assistants.id })
+    .from(assistants)
+    .where(eq(assistants.courseId, courseId));
+  const asstIds = courseAssts.map((a) => a.id);
+  if (asstIds.length === 0) return;
+
+  const [courseSlides, userProgress, userAttempts, userEnrollments] = await Promise.all([
+    db
+      .select({ id: assistantItems.id })
+      .from(assistantItems)
+      .where(inArray(assistantItems.assistantId, asstIds)),
+    db
+      .select({ assistantItemId: slideProgress.assistantItemId })
+      .from(slideProgress)
+      .where(
+        and(eq(slideProgress.userId, userId), inArray(slideProgress.assistantId, asstIds)),
+      ),
+    db
+      .select({ score: quizAttempts.score })
+      .from(quizAttempts)
+      .where(
+        and(
+          eq(quizAttempts.userId, userId),
+          inArray(quizAttempts.assistantId, asstIds),
+          eq(quizAttempts.status, 'submitted'),
+        ),
+      ),
+    db
+      .select({ classId: enrollments.classId })
+      .from(enrollments)
+      .innerJoin(
+        courseClasses,
+        and(
+          eq(courseClasses.classId, enrollments.classId),
+          eq(courseClasses.courseId, courseId),
+        ),
+      )
+      .where(eq(enrollments.userId, userId)),
+  ]);
+
+  if (userEnrollments.length === 0) return;
+
+  const totalSlides = courseSlides.length;
+  const slidesCompleted = new Set(userProgress.map((p) => p.assistantItemId)).size;
+  const selfStudyScore =
+    totalSlides > 0 ? Math.round((slidesCompleted / totalSlides) * 10 * 100) / 100 : 0;
+  const quizAvgScore =
+    userAttempts.length > 0
+      ? Math.round(
+          (userAttempts.reduce((sum, a) => sum + a.score, 0) / userAttempts.length) * 100,
+        ) / 100
+      : 0;
+
+  for (const enr of userEnrollments) {
+    await db
+      .insert(gradeRecords)
+      .values({
+        courseId,
+        classId: enr.classId,
+        userId,
+        selfStudyScore,
+        quizAvgScore,
+        slidesCompleted,
+        totalSlides,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [gradeRecords.courseId, gradeRecords.classId, gradeRecords.userId],
+        set: {
+          selfStudyScore,
+          quizAvgScore,
+          slidesCompleted,
+          totalSlides,
+          updatedAt: new Date(),
+        },
+      });
   }
 }

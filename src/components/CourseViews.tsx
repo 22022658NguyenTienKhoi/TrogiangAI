@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Bot,
   Check,
+  Download,
   Edit3,
   FileSpreadsheet,
   FileText,
@@ -14,7 +16,9 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Trash2,
   Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -27,6 +31,54 @@ import {
   type UserRole,
 } from '../types/lms.ts';
 
+function ConfirmDeleteModal({
+  title,
+  message,
+  deleting,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  deleting: boolean;
+  onConfirm: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/55 p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <div className="flex-1">
+            <h3 className="text-base font-bold text-slate-900">{title}</h3>
+            <p className="mt-1.5 text-sm text-slate-600">{message}</p>
+          </div>
+        </div>
+        <div className="mt-6 flex justify-end gap-2.5">
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={onCancel}
+            className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={() => void onConfirm()}
+            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+          >
+            {deleting ? 'Đang xóa...' : 'Xác nhận xóa'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* =========================================================
  * 1. COURSES CATALOG (HỌC PHẦN)
  * ========================================================= */
@@ -36,13 +88,17 @@ export function CoursesCatalogView({
   loading,
   userRole,
   onOpenCourse,
+  onGetCourseClassIds,
   onCreateCourse,
+  onUpdateCourse,
+  onDeleteCourse,
 }: {
   courses: CourseItem[];
   classes: ClassItem[];
   loading: boolean;
   userRole: UserRole;
   onOpenCourse: (course: CourseItem) => void;
+  onGetCourseClassIds: (courseId: number) => Promise<number[]>;
   onCreateCourse: (payload: {
     code: string;
     semester: string;
@@ -50,10 +106,24 @@ export function CoursesCatalogView({
     description: string;
     classIds: number[];
   }) => Promise<void>;
+  onUpdateCourse: (
+    courseId: number,
+    payload: {
+      code: string;
+      semester: string;
+      title: string;
+      description: string;
+      classIds: number[];
+    },
+  ) => Promise<void>;
+  onDeleteCourse: (courseId: number) => Promise<void>;
 }) {
   const [search, setSearch] = useState('');
   const [semester, setSemester] = useState('all');
-  const [createOpen, setCreateOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<CourseItem | null>(null);
+  const [deletingCourse, setDeletingCourse] = useState<CourseItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [code, setCode] = useState('');
   const [courseSemester, setCourseSemester] = useState('Học kỳ 1');
   const [title, setTitle] = useState('');
@@ -88,13 +158,32 @@ export function CoursesCatalogView({
     );
   };
 
-  const resetForm = () => {
+  const openCreateModal = () => {
+    setEditingCourse(null);
     setCode('');
     setCourseSemester('Học kỳ 1');
     setTitle('');
     setDescription('');
     setSelectedClassIds([]);
     setFormError(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = async (course: CourseItem) => {
+    setEditingCourse(course);
+    setCode(course.code);
+    setCourseSemester(course.semester);
+    setTitle(course.title);
+    setDescription(course.description);
+    setSelectedClassIds([]);
+    setFormError(null);
+    setModalOpen(true);
+    try {
+      const ids = await onGetCourseClassIds(course.id);
+      setSelectedClassIds(ids);
+    } catch {
+      // Keep empty if unable to fetch
+    }
   };
 
   const handleSubmitCourse = async (e: React.FormEvent) => {
@@ -106,19 +195,40 @@ export function CoursesCatalogView({
     }
     setSubmitting(true);
     try {
-      await onCreateCourse({
+      const payload = {
         code: code.trim(),
         semester: courseSemester.trim(),
         title: title.trim(),
         description: description.trim(),
         classIds: selectedClassIds,
-      });
-      resetForm();
-      setCreateOpen(false);
+      };
+      if (editingCourse) {
+        await onUpdateCourse(editingCourse.id, payload);
+      } else {
+        await onCreateCourse(payload);
+      }
+      setModalOpen(false);
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : 'Không thể tạo học phần mới.');
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : editingCourse
+            ? 'Không thể cập nhật học phần.'
+            : 'Không thể tạo học phần mới.',
+      );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingCourse) return;
+    setDeleting(true);
+    try {
+      await onDeleteCourse(deletingCourse.id);
+      setDeletingCourse(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -154,10 +264,7 @@ export function CoursesCatalogView({
         {canManage && (
           <button
             type="button"
-            onClick={() => {
-              resetForm();
-              setCreateOpen(true);
-            }}
+            onClick={openCreateModal}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2563EB] px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-blue-700 whitespace-nowrap"
           >
             <Plus className="h-4 w-4" />
@@ -179,16 +286,50 @@ export function CoursesCatalogView({
         ) : (
           <div className="space-y-4">
             {filtered.map((course) => (
-              <button
+              <div
                 key={course.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onOpenCourse(course)}
-                className="group block w-full rounded-xl border border-slate-200 bg-white p-6 text-left shadow-sm transition-all hover:border-blue-300 hover:shadow-md"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenCourse(course);
+                  }
+                }}
+                className="group block w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-6 text-left shadow-sm transition-all hover:border-blue-300 hover:shadow-md"
               >
-                <div className="flex items-center gap-2.5 text-xs text-slate-500">
-                  <span className="font-mono font-semibold text-slate-700">{course.code}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-medium text-blue-700">{course.semester}</span>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5 text-xs text-slate-500">
+                    <span className="font-mono font-semibold text-slate-700">{course.code}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-blue-700">{course.semester}</span>
+                  </div>
+                  {canManage && (
+                    <div
+                      className="flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void openEditModal(course)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                        title="Chỉnh sửa học phần"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>Sửa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingCourse(course)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                        title="Xóa học phần"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Xóa</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <h3 className="mt-2 text-lg font-bold text-slate-900 group-hover:text-blue-700">
                   {course.title}
@@ -204,24 +345,26 @@ export function CoursesCatalogView({
                     {course.aiMaterialCount} Học liệu AI
                   </span>
                 </div>
-              </button>
+              </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* Create Course Modal */}
-      {createOpen && (
+      {/* Create / Edit Course Modal */}
+      {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleSubmitCourse}
             className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-2xl bg-white shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <h3 className="text-lg font-bold text-slate-900">Tạo học phần mới</h3>
+              <h3 className="text-lg font-bold text-slate-900">
+                {editingCourse ? 'Chỉnh sửa học phần' : 'Tạo học phần mới'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={() => setModalOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
                 aria-label="Đóng"
               >
@@ -246,7 +389,7 @@ export function CoursesCatalogView({
                     required
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    placeholder="VD: AgriBank26_V3"
+                    placeholder="VD: CS101_2026"
                     className="h-10 w-full rounded-lg border border-slate-300 px-3.5 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
                   />
                 </div>
@@ -323,7 +466,7 @@ export function CoursesCatalogView({
             <div className="flex justify-end gap-2.5 border-t border-slate-100 px-6 py-4">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={() => setModalOpen(false)}
                 className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 Hủy
@@ -333,11 +476,27 @@ export function CoursesCatalogView({
                 disabled={submitting}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
-                {submitting ? 'Đang tạo...' : 'Tạo học phần'}
+                {submitting
+                  ? editingCourse
+                    ? 'Đang lưu...'
+                    : 'Đang tạo...'
+                  : editingCourse
+                    ? 'Lưu thay đổi'
+                    : 'Tạo học phần'}
               </button>
             </div>
           </form>
         </div>
+      )}
+
+      {deletingCourse && (
+        <ConfirmDeleteModal
+          title="Xóa học phần"
+          message={`Bạn có chắc muốn xóa học phần "${deletingCourse.title}" (${deletingCourse.code})? Toàn bộ trợ giảng, học liệu và bảng điểm thuộc học phần này sẽ bị xóa vĩnh viễn.`}
+          deleting={deleting}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setDeletingCourse(null)}
+        />
       )}
     </div>
   );
@@ -352,6 +511,11 @@ export function ClassesDirectoryView({
   userRole,
   onLoadClassStudents,
   onCreateClass,
+  onUpdateClass,
+  onDeleteClass,
+  onAddClassStudent,
+  onUpdateClassStudent,
+  onDeleteClassStudent,
 }: {
   classes: ClassItem[];
   loading: boolean;
@@ -362,18 +526,53 @@ export function ClassesDirectoryView({
     description: string;
     studentCount: number;
   }) => Promise<void>;
+  onUpdateClass: (
+    classId: number,
+    payload: {
+      name: string;
+      description: string;
+      studentCount: number;
+    },
+  ) => Promise<void>;
+  onDeleteClass: (classId: number) => Promise<void>;
+  onAddClassStudent: (
+    classId: number,
+    payload: { email: string; studentCode: string; lastName: string; firstName: string },
+  ) => Promise<ClassStudent>;
+  onUpdateClassStudent: (
+    classId: number,
+    userId: number,
+    payload: { email: string; studentCode: string; lastName: string; firstName: string },
+  ) => Promise<ClassStudent>;
+  onDeleteClassStudent: (classId: number, userId: number) => Promise<void>;
 }) {
   const [search, setSearch] = useState('');
   const [activeClass, setActiveClass] = useState<ClassItem | null>(null);
   const [students, setStudents] = useState<ClassStudent[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
 
-  const [createOpen, setCreateOpen] = useState(false);
+  const [classModalOpen, setClassModalOpen] = useState(false);
+  const [editingClass, setEditingClass] = useState<ClassItem | null>(null);
+  const [deletingClass, setDeletingClass] = useState<ClassItem | null>(null);
+  const [deletingClassBusy, setDeletingClassBusy] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [studentCount, setStudentCount] = useState('0');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Student CRUD inside Roster modal
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentFormOpen, setStudentFormOpen] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<ClassStudent | null>(null);
+  const [stCode, setStCode] = useState('');
+  const [stLastName, setStLastName] = useState('');
+  const [stFirstName, setStFirstName] = useState('');
+  const [stEmail, setStEmail] = useState('');
+  const [studentError, setStudentError] = useState<string | null>(null);
+  const [savingStudent, setSavingStudent] = useState(false);
+  const [deletingStudent, setDeletingStudent] = useState<ClassStudent | null>(null);
+  const [deletingStudentBusy, setDeletingStudentBusy] = useState(false);
 
   const canManage = userRole === 'instructor' || userRole === 'admin';
 
@@ -387,8 +586,21 @@ export function ClassesDirectoryView({
     );
   }, [classes, search]);
 
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return students.filter(
+      (s) =>
+        !q ||
+        s.fullName.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.studentCode.toLowerCase().includes(q),
+    );
+  }, [students, studentSearch]);
+
   const handleOpenClass = async (cls: ClassItem) => {
     setActiveClass(cls);
+    setStudentSearch('');
+    setStudentFormOpen(false);
     setLoadingStudents(true);
     try {
       const list = await onLoadClassStudents(cls.id);
@@ -396,6 +608,24 @@ export function ClassesDirectoryView({
     } finally {
       setLoadingStudents(false);
     }
+  };
+
+  const openCreateClassModal = () => {
+    setEditingClass(null);
+    setName('');
+    setDescription('');
+    setStudentCount('0');
+    setFormError(null);
+    setClassModalOpen(true);
+  };
+
+  const openEditClassModal = (cls: ClassItem) => {
+    setEditingClass(cls);
+    setName(cls.name);
+    setDescription(cls.description ?? '');
+    setStudentCount(String(cls.studentCount));
+    setFormError(null);
+    setClassModalOpen(true);
   };
 
   const handleSubmitClass = async (e: React.FormEvent) => {
@@ -407,19 +637,108 @@ export function ClassesDirectoryView({
     }
     setSubmitting(true);
     try {
-      await onCreateClass({
+      const payload = {
         name: name.trim(),
         description: description.trim(),
         studentCount: Math.max(0, parseInt(studentCount, 10) || 0),
-      });
-      setName('');
-      setDescription('');
-      setStudentCount('0');
-      setCreateOpen(false);
+      };
+      if (editingClass) {
+        await onUpdateClass(editingClass.id, payload);
+      } else {
+        await onCreateClass(payload);
+      }
+      setClassModalOpen(false);
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : 'Không thể tạo lớp học mới.');
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : editingClass
+            ? 'Không thể cập nhật lớp học.'
+            : 'Không thể tạo lớp học mới.',
+      );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmDeleteClass = async () => {
+    if (!deletingClass) return;
+    setDeletingClassBusy(true);
+    try {
+      await onDeleteClass(deletingClass.id);
+      if (activeClass?.id === deletingClass.id) setActiveClass(null);
+      setDeletingClass(null);
+    } finally {
+      setDeletingClassBusy(false);
+    }
+  };
+
+  const openAddStudentForm = () => {
+    setEditingStudent(null);
+    setStCode('');
+    setStLastName('');
+    setStFirstName('');
+    setStEmail('');
+    setStudentError(null);
+    setStudentFormOpen(true);
+  };
+
+  const openEditStudentForm = (st: ClassStudent) => {
+    setEditingStudent(st);
+    setStCode(st.studentCode);
+    setStLastName(st.lastName);
+    setStFirstName(st.firstName);
+    setStEmail(st.email);
+    setStudentError(null);
+    setStudentFormOpen(true);
+  };
+
+  const handleSubmitStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeClass) return;
+    setStudentError(null);
+    if (!stCode.trim() || !stFirstName.trim() || !stEmail.trim()) {
+      setStudentError('Vui lòng nhập đầy đủ Mã sinh viên, Tên và Email.');
+      return;
+    }
+    setSavingStudent(true);
+    try {
+      const payload = {
+        studentCode: stCode.trim(),
+        lastName: stLastName.trim(),
+        firstName: stFirstName.trim(),
+        email: stEmail.trim(),
+      };
+      if (editingStudent) {
+        const updated = await onUpdateClassStudent(activeClass.id, editingStudent.userId, payload);
+        setStudents((prev) => prev.map((s) => (s.userId === updated.userId ? updated : s)));
+      } else {
+        const created = await onAddClassStudent(activeClass.id, payload);
+        setStudents((prev) => [...prev, created]);
+        setActiveClass((prev) =>
+          prev ? { ...prev, studentCount: Math.max(prev.studentCount + 1, students.length + 1) } : null,
+        );
+      }
+      setStudentFormOpen(false);
+    } catch (err: unknown) {
+      setStudentError(err instanceof Error ? err.message : 'Không thể lưu thông tin sinh viên.');
+    } finally {
+      setSavingStudent(false);
+    }
+  };
+
+  const handleConfirmDeleteStudent = async () => {
+    if (!activeClass || !deletingStudent) return;
+    setDeletingStudentBusy(true);
+    try {
+      await onDeleteClassStudent(activeClass.id, deletingStudent.userId);
+      setStudents((prev) => prev.filter((s) => s.userId !== deletingStudent.userId));
+      setActiveClass((prev) =>
+        prev ? { ...prev, studentCount: Math.max(0, prev.studentCount - 1) } : null,
+      );
+      setDeletingStudent(null);
+    } finally {
+      setDeletingStudentBusy(false);
     }
   };
 
@@ -440,10 +759,7 @@ export function ClassesDirectoryView({
         {canManage && (
           <button
             type="button"
-            onClick={() => {
-              setFormError(null);
-              setCreateOpen(true);
-            }}
+            onClick={openCreateClassModal}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2563EB] px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-blue-700 whitespace-nowrap"
           >
             <Plus className="h-4 w-4" />
@@ -457,39 +773,81 @@ export function ClassesDirectoryView({
           <div className="flex h-48 items-center justify-center text-sm text-blue-100">
             Đang tải dữ liệu...
           </div>
+        ) : filtered.length === 0 ? (
+          <div className="rounded-xl bg-white/95 p-10 text-center text-sm text-slate-500 shadow">
+            Chưa có lớp học nào phù hợp.
+          </div>
         ) : (
           <div className="space-y-4">
             {filtered.map((cls) => (
-              <button
+              <div
                 key={cls.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => void handleOpenClass(cls)}
-                className="block w-full rounded-xl border border-slate-200 bg-white p-6 text-left shadow-sm transition-all hover:border-blue-300 hover:shadow-md"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void handleOpenClass(cls);
+                  }
+                }}
+                className="block w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-6 text-left shadow-sm transition-all hover:border-blue-300 hover:shadow-md"
               >
-                <h3 className="text-base font-bold text-slate-900">{cls.name}</h3>
-                <p className="mt-1 text-sm text-slate-500">{cls.description || 'Không có mô tả'}</p>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">{cls.name}</h3>
+                    <p className="mt-1 text-sm text-slate-500">
+                      {cls.description || 'Không có mô tả'}
+                    </p>
+                  </div>
+                  {canManage && (
+                    <div
+                      className="flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openEditClassModal(cls)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>Sửa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingClass(cls)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Xóa</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3 text-xs font-medium text-slate-600 tabular-nums">
                   <Users className="h-4 w-4 text-blue-600" />
                   <span>{cls.studentCount} Sinh viên</span>
                 </div>
-              </button>
+              </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* Create Class Modal */}
-      {createOpen && (
+      {/* Create / Edit Class Modal */}
+      {classModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleSubmitClass}
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <h3 className="text-lg font-bold text-slate-900">Tạo lớp học mới</h3>
+              <h3 className="text-lg font-bold text-slate-900">
+                {editingClass ? 'Chỉnh sửa lớp học' : 'Tạo lớp học mới'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={() => setClassModalOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
                 aria-label="Đóng"
               >
@@ -513,7 +871,7 @@ export function ClassesDirectoryView({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="VD: AgriBank - Khóa 2026"
+                  placeholder="VD: Lớp K20A"
                   className="h-10 w-full rounded-lg border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -549,7 +907,7 @@ export function ClassesDirectoryView({
             <div className="mt-6 flex justify-end gap-2.5">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={() => setClassModalOpen(false)}
                 className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 Hủy
@@ -559,7 +917,13 @@ export function ClassesDirectoryView({
                 disabled={submitting}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
-                {submitting ? 'Đang tạo...' : 'Tạo lớp học'}
+                {submitting
+                  ? editingClass
+                    ? 'Đang lưu...'
+                    : 'Đang tạo...'
+                  : editingClass
+                    ? 'Lưu thay đổi'
+                    : 'Tạo lớp học'}
               </button>
             </div>
           </form>
@@ -569,28 +933,135 @@ export function ClassesDirectoryView({
       {/* Student Roster Modal */}
       {activeClass && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
               <div>
-                <h3 className="text-lg font-bold text-slate-900">Danh sách lớp: {activeClass.name}</h3>
+                <h3 className="text-lg font-bold text-slate-900">
+                  Danh sách lớp: {activeClass.name}
+                </h3>
                 <p className="text-xs text-slate-500 tabular-nums">
-                  Sĩ số khai báo: {activeClass.studentCount} sinh viên
+                  Sĩ số khai báo: {activeClass.studentCount} sinh viên · Đã đồng bộ:{' '}
+                  {students.length} sinh viên
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveClass(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={openAddStudentForm}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>Thêm sinh viên</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveClass(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
+
+            {studentFormOpen && (
+              <form
+                onSubmit={handleSubmitStudent}
+                className="border-b border-blue-100 bg-blue-50/50 px-6 py-4"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-bold text-blue-900">
+                    {editingStudent ? 'Chỉnh sửa sinh viên' : 'Thêm sinh viên mới vào lớp'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStudentFormOpen(false)}
+                    className="text-xs text-slate-500 hover:text-slate-700"
+                  >
+                    Đóng
+                  </button>
+                </div>
+                {studentError && (
+                  <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {studentError}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <input
+                    type="text"
+                    required
+                    value={stCode}
+                    onChange={(e) => setStCode(e.target.value)}
+                    placeholder="Mã SV (VD: SV001)"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={stLastName}
+                    onChange={(e) => setStLastName(e.target.value)}
+                    placeholder="Họ đệm (VD: Nguyễn Văn)"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={stFirstName}
+                    onChange={(e) => setStFirstName(e.target.value)}
+                    placeholder="Tên (VD: An)"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={stEmail}
+                    onChange={(e) => setStEmail(e.target.value)}
+                    placeholder="Email sinh viên"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+                <div className="mt-3 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStudentFormOpen(false)}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingStudent}
+                    className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {savingStudent
+                      ? 'Đang lưu...'
+                      : editingStudent
+                        ? 'Cập nhật'
+                        : 'Thêm vào lớp'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="border-b border-slate-100 px-6 py-3">
+              <div className="relative max-w-xs">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Tìm mã SV, họ tên, email..."
+                  className="h-8 w-full rounded-lg border border-slate-200 pl-8 pr-3 text-xs text-slate-800 focus:border-blue-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
             <div className="flex-1 overflow-y-auto p-6">
               {loadingStudents ? (
                 <div className="py-12 text-center text-sm text-slate-500">Đang tải danh sách...</div>
-              ) : students.length === 0 ? (
+              ) : filteredStudents.length === 0 ? (
                 <div className="py-12 text-center text-sm text-slate-500">
-                  Chưa có sinh viên đồng bộ trong lớp này.
+                  Chưa có sinh viên phù hợp trong lớp này.
                 </div>
               ) : (
                 <table className="w-full text-left text-sm">
@@ -600,10 +1071,11 @@ export function ClassesDirectoryView({
                       <th className="px-3 py-2.5">Mã sinh viên</th>
                       <th className="px-3 py-2.5">Họ và tên</th>
                       <th className="px-3 py-2.5">Email</th>
+                      {canManage && <th className="px-3 py-2.5 text-right">Thao tác</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {students.map((st, idx) => (
+                    {filteredStudents.map((st, idx) => (
                       <tr key={st.userId} className="hover:bg-slate-50">
                         <td className="px-3 py-2.5 font-mono text-xs text-slate-500 tabular-nums">
                           {idx + 1}
@@ -613,6 +1085,28 @@ export function ClassesDirectoryView({
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-900">{st.fullName}</td>
                         <td className="px-3 py-2.5 text-slate-600">{st.email}</td>
+                        {canManage && (
+                          <td className="px-3 py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditStudentForm(st)}
+                                className="rounded p-1 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                                title="Sửa sinh viên"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingStudent(st)}
+                                className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                title="Xóa sinh viên khỏi lớp"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -621,6 +1115,26 @@ export function ClassesDirectoryView({
             </div>
           </div>
         </div>
+      )}
+
+      {deletingClass && (
+        <ConfirmDeleteModal
+          title="Xóa lớp học"
+          message={`Bạn có chắc muốn xóa lớp "${deletingClass.name}"? Danh sách đăng ký lớp và điểm liên quan đến lớp này sẽ bị xóa.`}
+          deleting={deletingClassBusy}
+          onConfirm={handleConfirmDeleteClass}
+          onCancel={() => setDeletingClass(null)}
+        />
+      )}
+
+      {deletingStudent && (
+        <ConfirmDeleteModal
+          title="Xóa sinh viên khỏi lớp"
+          message={`Xóa sinh viên "${deletingStudent.fullName}" (${deletingStudent.studentCode}) khỏi lớp "${activeClass?.name}"?`}
+          deleting={deletingStudentBusy}
+          onConfirm={handleConfirmDeleteStudent}
+          onCancel={() => setDeletingStudent(null)}
+        />
       )}
     </div>
   );
@@ -633,19 +1147,27 @@ export function AssistantsListView({
   assistants,
   loading,
   userRole,
+  settings,
+  onSaveSettings,
   onOpenLecture,
   onOpenExercise,
   onOpenReading,
+  onCreateAssistant,
   onRenameAssistant,
+  onDeleteAssistant,
   onSyncWithSource,
 }: {
   assistants: AssistantItemSummary[];
   loading: boolean;
   userRole: UserRole;
+  settings: { autoTrack: boolean; strictQuizTab: boolean };
+  onSaveSettings: (next: { autoTrack: boolean; strictQuizTab: boolean }) => void;
   onOpenLecture: (assistant: AssistantItemSummary) => void;
   onOpenExercise: (assistant: AssistantItemSummary) => void;
   onOpenReading: (assistant: AssistantItemSummary) => void;
+  onCreateAssistant: (payload: { title: string; description: string }) => Promise<void>;
   onRenameAssistant: (assistantId: number, title: string, description: string) => Promise<void>;
+  onDeleteAssistant: (assistantId: number) => Promise<void>;
   onSyncWithSource: () => Promise<{
     createdAssistantsCount: number;
     updatedAssistantsCount: number;
@@ -657,9 +1179,19 @@ export function AssistantsListView({
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const [deletingAssistant, setDeletingAssistant] = useState<AssistantItemSummary | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [autoTrack, setAutoTrack] = useState(true);
-  const [strictQuizTab, setStrictQuizTab] = useState(true);
+  const [draftAutoTrack, setDraftAutoTrack] = useState(settings.autoTrack);
+  const [draftStrictQuizTab, setDraftStrictQuizTab] = useState(settings.strictQuizTab);
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
@@ -687,6 +1219,40 @@ export function AssistantsListView({
       setEditingId(null);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCreateAssistant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateError(null);
+    if (!newTitle.trim()) {
+      setCreateError('Vui lòng nhập tên trợ giảng / bài học.');
+      return;
+    }
+    setCreating(true);
+    try {
+      await onCreateAssistant({
+        title: newTitle.trim(),
+        description: newDesc.trim() || newTitle.trim(),
+      });
+      setNewTitle('');
+      setNewDesc('');
+      setCreateOpen(false);
+    } catch (err: unknown) {
+      setCreateError(err instanceof Error ? err.message : 'Không thể tạo trợ giảng mới.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingAssistant) return;
+    setDeletingBusy(true);
+    try {
+      await onDeleteAssistant(deletingAssistant.id);
+      setDeletingAssistant(null);
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -724,6 +1290,17 @@ export function AssistantsListView({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={() => {
+                setCreateError(null);
+                setCreateOpen(true);
+              }}
+              className="flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Thêm trợ giảng</span>
+            </button>
+            <button
+              type="button"
               disabled={syncing}
               onClick={() => void handleSync()}
               className="flex h-10 items-center gap-2 rounded-lg border border-white/30 bg-white/15 px-4 text-sm font-medium text-white shadow-sm backdrop-blur-xs transition-colors hover:bg-white/25 disabled:opacity-60 whitespace-nowrap"
@@ -733,7 +1310,11 @@ export function AssistantsListView({
             </button>
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => {
+                setDraftAutoTrack(settings.autoTrack);
+                setDraftStrictQuizTab(settings.strictQuizTab);
+                setSettingsOpen(true);
+              }}
               className="flex h-10 items-center gap-2 rounded-lg bg-[#2563EB] px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-blue-700 whitespace-nowrap"
             >
               <Settings className="h-4 w-4" />
@@ -813,15 +1394,26 @@ export function AssistantsListView({
                         <Bot className="h-4 w-4 text-slate-500" />
                         <h3 className="text-base font-bold text-slate-900">{a.title}</h3>
                         {isInstructor && (
-                          <button
-                            type="button"
-                            onClick={() => startEdit(a)}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-600"
-                            title="Chỉnh sửa tên trợ giảng"
-                            aria-label={`Chỉnh sửa ${a.title}`}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(a)}
+                              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-600"
+                              title="Chỉnh sửa tên trợ giảng"
+                              aria-label={`Chỉnh sửa ${a.title}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingAssistant(a)}
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                              title="Xóa trợ giảng"
+                              aria-label={`Xóa ${a.title}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
                       <p className="mt-2.5 text-sm font-medium text-blue-600">{a.description}</p>
@@ -862,6 +1454,85 @@ export function AssistantsListView({
         )}
       </div>
 
+      {/* Create Assistant Modal */}
+      {createOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleCreateAssistant}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">Thêm Trợ giảng mới</h3>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-4">
+              {createError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {createError}
+                </div>
+              )}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Tên trợ giảng / bài học <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="VD: Bài 1 - Giới thiệu"
+                  className="h-10 w-full rounded-lg border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Mô tả ngắn
+                </label>
+                <input
+                  type="text"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="VD: Triển khai hệ thống RAG thực tế..."
+                  className="h-10 w-full rounded-lg border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={creating}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                {creating ? 'Đang tạo...' : 'Tạo trợ giảng'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deletingAssistant && (
+        <ConfirmDeleteModal
+          title="Xóa trợ giảng"
+          message={`Bạn có chắc muốn xóa trợ giảng "${deletingAssistant.title}"? Toàn bộ slide bài giảng, câu hỏi và lượt làm bài thuộc trợ giảng này sẽ bị xóa.`}
+          deleting={deletingBusy}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setDeletingAssistant(null)}
+        />
+      )}
+
       {/* Course Assistant Settings Modal */}
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
@@ -886,8 +1557,8 @@ export function AssistantsListView({
                 </div>
                 <input
                   type="checkbox"
-                  checked={autoTrack}
-                  onChange={(e) => setAutoTrack(e.target.checked)}
+                  checked={draftAutoTrack}
+                  onChange={(e) => setDraftAutoTrack(e.target.checked)}
                   className="mt-1 h-4 w-4 rounded text-blue-600"
                 />
               </label>
@@ -900,16 +1571,30 @@ export function AssistantsListView({
                 </div>
                 <input
                   type="checkbox"
-                  checked={strictQuizTab}
-                  onChange={(e) => setStrictQuizTab(e.target.checked)}
+                  checked={draftStrictQuizTab}
+                  onChange={(e) => setDraftStrictQuizTab(e.target.checked)}
                   className="mt-1 h-4 w-4 rounded text-blue-600"
                 />
               </label>
             </div>
-            <div className="mt-6 flex justify-end">
+            <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setSettingsOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveSettings({
+                    autoTrack: draftAutoTrack,
+                    strictQuizTab: draftStrictQuizTab,
+                  });
+                  setSettingsOpen(false);
+                  setSyncNotice('Đã lưu thiết lập AI Trợ giảng.');
+                }}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
               >
                 Lưu thiết lập
@@ -1044,6 +1729,9 @@ export function MaterialsView({
   loading,
   userRole,
   onUploadMaterial,
+  onUpdateMaterial,
+  onDeleteMaterial,
+  onOpenMaterialFile,
   onSyncSingleMaterial,
   onSyncAllWithAssistants,
   onGoToAssistants,
@@ -1058,8 +1746,24 @@ export function MaterialsView({
     description: string;
     fileName: string;
     fileSizeLabel: string;
+    fileBase64?: string;
+    mimeType?: string;
     autoSyncAssistant: boolean;
   }) => Promise<void>;
+  onUpdateMaterial: (
+    materialId: number,
+    kind: 'source' | 'ai',
+    payload: {
+      title: string;
+      description: string;
+      fileName: string;
+      fileSizeLabel: string;
+      fileBase64?: string;
+      mimeType?: string;
+    },
+  ) => Promise<void>;
+  onDeleteMaterial: (materialId: number, kind: 'source' | 'ai') => Promise<void>;
+  onOpenMaterialFile: (material: MaterialRecord) => Promise<void>;
   onSyncSingleMaterial: (
     materialId: number,
   ) => Promise<{ created: boolean; assistantTitle: string }>;
@@ -1075,10 +1779,16 @@ export function MaterialsView({
   const [search, setSearch] = useState('');
   const [selectedMaterial, setSelectedMaterial] = useState<MaterialRecord | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [editingMaterial, setEditingMaterial] = useState<MaterialRecord | null>(null);
+  const [deletingMaterial, setDeletingMaterial] = useState<MaterialRecord | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [fileName, setFileName] = useState('');
-  const [fileSizeLabel, setFileSizeLabel] = useState('1.42 MB');
+  const [fileSizeLabel, setFileSizeLabel] = useState('');
+  const [fileBase64, setFileBase64] = useState<string | undefined>(undefined);
+  const [fileMimeType, setFileMimeType] = useState<string | undefined>(undefined);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [autoSyncAssistant, setAutoSyncAssistant] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [syncingId, setSyncingId] = useState<number | null>(null);
@@ -1101,7 +1811,13 @@ export function MaterialsView({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setFileError(null);
+    if (file.size > 20 * 1024 * 1024) {
+      setFileError('Tệp vượt quá dung lượng tối đa 20 MB.');
+      return;
+    }
     setFileName(file.name);
+    setFileMimeType(file.type || 'application/octet-stream');
     const mb = file.size / (1024 * 1024);
     setFileSizeLabel(
       mb >= 1 ? `${mb.toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`,
@@ -1109,31 +1825,101 @@ export function MaterialsView({
     if (!title) {
       setTitle(file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '));
     }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFileBase64(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openUploadModal = () => {
+    setEditingMaterial(null);
+    setTitle('');
+    setDescription('');
+    setFileName('');
+    setFileSizeLabel('');
+    setFileBase64(undefined);
+    setFileMimeType(undefined);
+    setFileError(null);
+    setAutoSyncAssistant(true);
+    setUploadOpen(true);
+  };
+
+  const openEditMaterialModal = (m: MaterialRecord) => {
+    setEditingMaterial(m);
+    setTitle(m.title);
+    setDescription(m.description ?? '');
+    setFileName(m.fileName);
+    setFileSizeLabel(m.fileSizeLabel);
+    setFileBase64(undefined);
+    setFileMimeType(undefined);
+    setFileError(null);
+    setUploadOpen(true);
+  };
+
+  const handleSubmitMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !fileName.trim()) return;
     setSubmitting(true);
     setSyncNotice(null);
+    setFileError(null);
     try {
-      await onUploadMaterial({
-        kind,
-        title: title.trim(),
-        description: description.trim(),
-        fileName: fileName.trim(),
-        fileSizeLabel,
-        autoSyncAssistant: kind === 'ai' ? true : autoSyncAssistant,
-      });
+      if (editingMaterial) {
+        await onUpdateMaterial(editingMaterial.id, kind, {
+          title: title.trim(),
+          description: description.trim(),
+          fileName: fileName.trim(),
+          fileSizeLabel: fileSizeLabel || '—',
+          fileBase64,
+          mimeType: fileMimeType,
+        });
+        setSyncNotice(`Đã cập nhật học liệu "${title.trim()}".`);
+        if (selectedMaterial?.id === editingMaterial.id) {
+          setSelectedMaterial(null);
+        }
+      } else {
+        await onUploadMaterial({
+          kind,
+          title: title.trim(),
+          description: description.trim(),
+          fileName: fileName.trim(),
+          fileSizeLabel: fileSizeLabel || '—',
+          fileBase64,
+          mimeType: fileMimeType,
+          autoSyncAssistant: kind === 'ai' ? true : autoSyncAssistant,
+        });
+        if (kind === 'source' && autoSyncAssistant) {
+          setSyncNotice('Đã tải lên Học liệu gốc và tự động đồng bộ sang danh sách Trợ giảng.');
+        }
+      }
       setTitle('');
       setDescription('');
       setFileName('');
+      setFileBase64(undefined);
+      setFileMimeType(undefined);
+      setEditingMaterial(null);
       setUploadOpen(false);
-      if (kind === 'source' && autoSyncAssistant) {
-        setSyncNotice('Đã tải lên Học liệu gốc và tự động đồng bộ sang danh sách Trợ giảng.');
-      }
+    } catch (err: unknown) {
+      setFileError(err instanceof Error ? err.message : 'Không thể lưu học liệu.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmDeleteMaterial = async () => {
+    if (!deletingMaterial) return;
+    setDeletingBusy(true);
+    try {
+      await onDeleteMaterial(deletingMaterial.id, kind);
+      if (selectedMaterial?.id === deletingMaterial.id) {
+        setSelectedMaterial(null);
+      }
+      setSyncNotice(`Đã xóa học liệu "${deletingMaterial.title}".`);
+      setDeletingMaterial(null);
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -1261,6 +2047,16 @@ export function MaterialsView({
         </div>
 
         <div className="mt-6 flex flex-wrap justify-end gap-2.5">
+          {selectedMaterial.storageKey && (
+            <button
+              type="button"
+              onClick={() => void onOpenMaterialFile(selectedMaterial)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Download className="h-4 w-4" />
+              <span>Xem / Tải tệp</span>
+            </button>
+          )}
           {selectedMaterial.linkedAssistantId && (
             <button
               type="button"
@@ -1275,21 +2071,39 @@ export function MaterialsView({
             </button>
           )}
           {isInstructor && (
-            <button
-              type="button"
-              disabled={syncingId === selectedMaterial.id}
-              onClick={() => void handleSyncSingle(selectedMaterial.id)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${syncingId === selectedMaterial.id ? 'animate-spin' : ''}`}
-              />
-              <span>
-                {selectedMaterial.linkedAssistantId
-                  ? 'Cập nhật đồng bộ Trợ giảng'
-                  : 'Đồng bộ sang Trợ giảng'}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => openEditMaterialModal(selectedMaterial)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Pencil className="h-4 w-4" />
+                <span>Sửa</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeletingMaterial(selectedMaterial)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-100"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Xóa</span>
+              </button>
+              <button
+                type="button"
+                disabled={syncingId === selectedMaterial.id}
+                onClick={() => void handleSyncSingle(selectedMaterial.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${syncingId === selectedMaterial.id ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {selectedMaterial.linkedAssistantId
+                    ? 'Cập nhật đồng bộ Trợ giảng'
+                    : 'Đồng bộ sang Trợ giảng'}
+                </span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1333,7 +2147,7 @@ export function MaterialsView({
               </button>
               <button
                 type="button"
-                onClick={() => setUploadOpen(true)}
+                onClick={openUploadModal}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
               >
                 <Upload className="h-3.5 w-3.5" /> Tải lên học liệu gốc
@@ -1405,6 +2219,17 @@ export function MaterialsView({
                   </button>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {m.storageKey && (
+                      <button
+                        type="button"
+                        onClick={() => void onOpenMaterialFile(m)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                        title="Xem / Tải tệp học liệu"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Tệp</span>
+                      </button>
+                    )}
                     {m.linkedAssistantId ? (
                       <>
                         <button
@@ -1447,6 +2272,26 @@ export function MaterialsView({
                         </button>
                       )
                     )}
+                    {isInstructor && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditMaterialModal(m)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                          title="Chỉnh sửa học liệu"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingMaterial(m)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                          title="Xóa học liệu"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1459,10 +2304,12 @@ export function MaterialsView({
         {uploadOpen && (
           <UploadMaterialModal
             kind="source"
+            isEditing={Boolean(editingMaterial)}
             title={title}
             description={description}
             fileName={fileName}
             fileSizeLabel={fileSizeLabel}
+            fileError={fileError}
             autoSyncAssistant={autoSyncAssistant}
             submitting={submitting}
             onTitleChange={setTitle}
@@ -1470,8 +2317,21 @@ export function MaterialsView({
             onFileNameChange={setFileName}
             onFileChange={handleFileChange}
             onAutoSyncChange={setAutoSyncAssistant}
-            onSubmit={handleCreate}
-            onClose={() => setUploadOpen(false)}
+            onSubmit={handleSubmitMaterial}
+            onClose={() => {
+              setEditingMaterial(null);
+              setUploadOpen(false);
+            }}
+          />
+        )}
+
+        {deletingMaterial && (
+          <ConfirmDeleteModal
+            title="Xóa học liệu"
+            message={`Bạn có chắc muốn xóa học liệu "${deletingMaterial.title}"?`}
+            deleting={deletingBusy}
+            onConfirm={handleConfirmDeleteMaterial}
+            onCancel={() => setDeletingMaterial(null)}
           />
         )}
       </div>
@@ -1494,7 +2354,7 @@ export function MaterialsView({
         {isInstructor && (
           <button
             type="button"
-            onClick={() => setUploadOpen(true)}
+            onClick={openUploadModal}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#2563EB] px-4 text-sm font-medium text-white shadow-sm hover:bg-blue-700"
           >
             <Plus className="h-4 w-4" />
@@ -1522,25 +2382,61 @@ export function MaterialsView({
           <div className="flex h-48 items-center justify-center text-sm text-blue-100">
             Đang tải dữ liệu...
           </div>
+        ) : filtered.length === 0 ? (
+          <div className="rounded-xl bg-white/95 p-10 text-center text-sm text-slate-500 shadow">
+            Chưa có học liệu AI nào phù hợp.
+          </div>
         ) : (
           <div className="space-y-4">
             {filtered.map((m) => (
-              <button
+              <div
                 key={m.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => setSelectedMaterial(m)}
-                className="block w-full rounded-xl border border-slate-200 bg-white p-6 text-left shadow-sm transition-all hover:border-blue-300 hover:shadow-md"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedMaterial(m);
+                  }
+                }}
+                className="block w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-6 text-left shadow-sm transition-all hover:border-blue-300 hover:shadow-md"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-base font-bold text-slate-900">{m.title}</h3>
-                  {m.linkedAssistantId && (
-                    <span className="text-xs font-medium text-emerald-600">
-                      Đã liên kết Trợ giảng
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {m.linkedAssistantId && (
+                      <span className="text-xs font-medium text-emerald-600">
+                        Đã liên kết Trợ giảng
+                      </span>
+                    )}
+                    {isInstructor && (
+                      <div
+                        className="flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openEditMaterialModal(m)}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                          title="Chỉnh sửa học liệu"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingMaterial(m)}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                          title="Xóa học liệu"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <p className="mt-1 text-sm text-slate-500">{m.description || 'Không có mô tả'}</p>
-              </button>
+              </div>
             ))}
           </div>
         )}
@@ -1551,10 +2447,12 @@ export function MaterialsView({
       {uploadOpen && (
         <UploadMaterialModal
           kind="ai"
+          isEditing={Boolean(editingMaterial)}
           title={title}
           description={description}
           fileName={fileName}
           fileSizeLabel={fileSizeLabel}
+          fileError={fileError}
           autoSyncAssistant={true}
           submitting={submitting}
           onTitleChange={setTitle}
@@ -1562,8 +2460,21 @@ export function MaterialsView({
           onFileNameChange={setFileName}
           onFileChange={handleFileChange}
           onAutoSyncChange={setAutoSyncAssistant}
-          onSubmit={handleCreate}
-          onClose={() => setUploadOpen(false)}
+          onSubmit={handleSubmitMaterial}
+          onClose={() => {
+            setEditingMaterial(null);
+            setUploadOpen(false);
+          }}
+        />
+      )}
+
+      {deletingMaterial && (
+        <ConfirmDeleteModal
+          title="Xóa học liệu AI"
+          message={`Bạn có chắc muốn xóa học liệu "${deletingMaterial.title}"?`}
+          deleting={deletingBusy}
+          onConfirm={handleConfirmDeleteMaterial}
+          onCancel={() => setDeletingMaterial(null)}
         />
       )}
     </div>
@@ -1572,10 +2483,12 @@ export function MaterialsView({
 
 function UploadMaterialModal({
   kind,
+  isEditing,
   title,
   description,
   fileName,
   fileSizeLabel,
+  fileError,
   autoSyncAssistant,
   submitting,
   onTitleChange,
@@ -1587,10 +2500,12 @@ function UploadMaterialModal({
   onClose,
 }: {
   kind: 'source' | 'ai';
+  isEditing: boolean;
   title: string;
   description: string;
   fileName: string;
   fileSizeLabel: string;
+  fileError: string | null;
   autoSyncAssistant: boolean;
   submitting: boolean;
   onTitleChange: (v: string) => void;
@@ -1606,11 +2521,18 @@ function UploadMaterialModal({
       <form onSubmit={onSubmit} className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <h3 className="text-lg font-bold text-slate-900">
-            {kind === 'ai' ? 'Tải lên Học liệu AI mới' : 'Tải lên Học liệu gốc'}
+            {isEditing
+              ? kind === 'ai'
+                ? 'Chỉnh sửa Học liệu AI'
+                : 'Chỉnh sửa Học liệu gốc'
+              : kind === 'ai'
+                ? 'Tải lên Học liệu AI mới'
+                : 'Tải lên Học liệu gốc'}
           </h3>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Đóng"
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
           >
             <X className="h-5 w-5" />
@@ -1618,6 +2540,11 @@ function UploadMaterialModal({
         </div>
 
         <div className="mt-4 space-y-4">
+          {fileError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              {fileError}
+            </div>
+          )}
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
               Tên học liệu <span className="text-red-500">*</span>
@@ -1627,7 +2554,7 @@ function UploadMaterialModal({
               required
               value={title}
               onChange={(e) => onTitleChange(e.target.value)}
-              placeholder="Ví dụ: Module 3 - Bài 11"
+              placeholder="Ví dụ: Bài 1 - Giới thiệu học phần"
               className="h-10 w-full rounded-lg border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -1647,11 +2574,11 @@ function UploadMaterialModal({
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Chọn tệp PDF <span className="text-red-500">*</span>
+              Chọn tệp tài liệu (tối đa 20 MB) <span className="text-red-500">*</span>
             </label>
             <input
               type="file"
-              accept=".pdf,.pptx,.docx"
+              accept=".pdf,.pptx,.docx,.doc,.txt,.md"
               onChange={onFileChange}
               className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3.5 file:py-2 file:text-xs font-semibold file:text-blue-700 hover:file:bg-blue-100"
             />
@@ -1660,36 +2587,37 @@ function UploadMaterialModal({
               required
               value={fileName}
               onChange={(e) => onFileNameChange(e.target.value)}
-              placeholder="Hoặc nhập tên tệp PDF (vd: 11_RAG_Production.pdf)"
+              placeholder="Hoặc nhập tên tệp (vd: Bai_giang_01.pdf)"
               className="mt-2 h-10 w-full rounded-lg border border-slate-200 px-3.5 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
             />
-            {fileName && (
-              <div className="mt-1 text-xs text-slate-500">Kích thước ước tính: {fileSizeLabel}</div>
+            {fileName && fileSizeLabel && (
+              <div className="mt-1 text-xs text-slate-500">Kích thước: {fileSizeLabel}</div>
             )}
           </div>
 
-          {kind === 'source' ? (
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-3 text-xs text-blue-800">
-              <input
-                type="checkbox"
-                checked={autoSyncAssistant}
-                onChange={(e) => onAutoSyncChange(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded text-blue-600"
-              />
-              <span>
-                <strong>Tự động đồng bộ sang Trợ giảng</strong> ngay sau khi tải lên (khởi tạo bài
-                giảng tương tác, bài đọc và câu hỏi mẫu).
-              </span>
-            </label>
-          ) : (
-            <div className="flex items-center gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-3 text-xs text-blue-700">
-              <Info className="h-4 w-4 shrink-0" />
-              <span>
-                Học liệu AI sau khi tải lên sẽ tự động khởi tạo một Trợ giảng mới trong danh sách
-                bài học của học phần.
-              </span>
-            </div>
-          )}
+          {!isEditing &&
+            (kind === 'source' ? (
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-3 text-xs text-blue-800">
+                <input
+                  type="checkbox"
+                  checked={autoSyncAssistant}
+                  onChange={(e) => onAutoSyncChange(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded text-blue-600"
+                />
+                <span>
+                  <strong>Tự động đồng bộ sang Trợ giảng</strong> ngay sau khi tải lên (khởi tạo bài
+                  giảng tương tác, bài đọc và câu hỏi mẫu).
+                </span>
+              </label>
+            ) : (
+              <div className="flex items-center gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-3 text-xs text-blue-700">
+                <Info className="h-4 w-4 shrink-0" />
+                <span>
+                  Học liệu AI sau khi tải lên sẽ tự động khởi tạo một Trợ giảng mới trong danh sách
+                  bài học của học phần.
+                </span>
+              </div>
+            ))}
         </div>
 
         <div className="mt-6 flex justify-end gap-2.5">
@@ -1705,7 +2633,13 @@ function UploadMaterialModal({
             disabled={submitting}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
           >
-            {submitting ? 'Đang tải lên...' : 'Tải lên'}
+            {submitting
+              ? isEditing
+                ? 'Đang lưu...'
+                : 'Đang tải lên...'
+              : isEditing
+                ? 'Lưu thay đổi'
+                : 'Tải lên'}
           </button>
         </div>
       </form>

@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
 MODE="${1:-dev}" # dev | prod | deploy | start | bg | stop | status | logs
+CUSTOM_PORT="${2:-}"
 PID_FILE="$ROOT_DIR/.trogiang.pid"
 PORT_FILE="$ROOT_DIR/.trogiang.port"
 LOG_FILE="$ROOT_DIR/trogiang.log"
@@ -237,21 +238,43 @@ fi
 
 mkdir -p uploads/materials
 
-# 6. Chon cong web con trong (mac dinh 3000) va khoi chay ung dung
-WEB_PORT="$(find_free_port "${PORT:-3000}" 3099)" || {
-  echo "[LOI] Khong tim thay cong web trong tu 3000 den 3099."
+# 6. Chon cong web con trong (uu tien tham so thu 2, bien PORT trong .env, hoac tim cong trong tu 3000)
+REQ_PORT="${CUSTOM_PORT:-${PORT:-3000}}"
+if [ -n "$CUSTOM_PORT" ]; then
+  if is_port_busy "$CUSTOM_PORT"; then
+    echo "[LOI] Cong $CUSTOM_PORT dang bi chiem boi tien trinh khac."
+    exit 1
+  fi
+  WEB_PORT="$CUSTOM_PORT"
+else
+  WEB_PORT="$(find_free_port "$REQ_PORT" "$((REQ_PORT + 99))")" || {
+    echo "[LOI] Khong tim thay cong web trong tu $REQ_PORT den $((REQ_PORT + 99))."
+    exit 1
+  }
+fi
+if [ "$WEB_PORT" -lt 1024 ] && [ "$(id -u)" -ne 0 ]; then
+  echo "[LOI] Cong $WEB_PORT (< 1024) yeu cau quyen root/sudo tren Linux."
+  echo "      Hay chon cong >= 1024 (vd: 3450, 8345, 12346) hoac chay voi sudo."
   exit 1
-}
+fi
 export PORT="$WEB_PORT"
 
 if [ "$MODE" = "deploy" ] || [ "$MODE" = "start" ] || [ "$MODE" = "bg" ]; then
   echo "[INFO] Dang build frontend (vite build)..."
   if [ "$PKG_RUNNER" = "bun" ]; then
     bun run build
-    NODE_ENV=production PORT="$WEB_PORT" nohup bun run start > "$LOG_FILE" 2>&1 < /dev/null &
+    if command -v setsid >/dev/null 2>&1; then
+      NODE_ENV=production PORT="$WEB_PORT" setsid nohup bun run start > "$LOG_FILE" 2>&1 < /dev/null &
+    else
+      NODE_ENV=production PORT="$WEB_PORT" nohup bun run start > "$LOG_FILE" 2>&1 < /dev/null &
+    fi
   else
     npm run build
-    NODE_ENV=production PORT="$WEB_PORT" nohup "$ROOT_DIR/node_modules/.bin/tsx" server.ts > "$LOG_FILE" 2>&1 < /dev/null &
+    if command -v setsid >/dev/null 2>&1; then
+      NODE_ENV=production PORT="$WEB_PORT" setsid nohup "$ROOT_DIR/node_modules/.bin/tsx" server.ts > "$LOG_FILE" 2>&1 < /dev/null &
+    else
+      NODE_ENV=production PORT="$WEB_PORT" nohup "$ROOT_DIR/node_modules/.bin/tsx" server.ts > "$LOG_FILE" 2>&1 < /dev/null &
+    fi
   fi
   SERVER_PID=$!
   echo "$SERVER_PID" > "$PID_FILE"
@@ -265,11 +288,13 @@ if [ "$MODE" = "deploy" ] || [ "$MODE" = "start" ] || [ "$MODE" = "bg" ]; then
     exit 1
   fi
 
+  SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '210.245.53.88')"
   echo "=========================================="
   echo "[OK] DA DEPLOY CHAY NEN THANH CONG!"
-  echo "     Dia chi : http://0.0.0.0:${WEB_PORT}"
-  echo "     PID     : ${SERVER_PID}"
-  echo "     Log     : ./run.sh logs"
+  echo "     Local     : http://127.0.0.1:${WEB_PORT}"
+  echo "     IP Server : http://${SERVER_IP}:${WEB_PORT} (hoac http://210.245.53.88:${WEB_PORT})"
+  echo "     PID       : ${SERVER_PID}"
+  echo "     Log       : ./run.sh logs"
   echo "     Trang thai: ./run.sh status"
   echo "     Dung lai  : ./run.sh stop"
   echo "=========================================="

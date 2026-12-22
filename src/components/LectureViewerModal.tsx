@@ -141,6 +141,7 @@ export function LectureViewerModal({
 
   const pdfCacheRef = useRef<Map<string, Promise<pdfjsLib.PDFDocumentProxy>>>(new Map());
   const imageCacheRef = useRef<Map<number, Promise<string>>>(new Map());
+  const railItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   useEffect(() => {
     const pdfCache = pdfCacheRef.current;
@@ -283,6 +284,40 @@ export function LectureViewerModal({
     }, 1000);
     return () => window.clearInterval(id);
   }, [videoPlaying, currentItem?.audioDurationSec]);
+
+  // Keyboard arrow navigation (Left/Up = previous slide, Right/Down = next slide)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (items.length <= 1) return;
+      if (slideEditorOpen || deletingSlideOpen || coldCallOpen || feedbackMessage !== null) return;
+
+      const active = (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
+      if (active) {
+        const tag = active.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) {
+          return;
+        }
+      }
+
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault();
+        setCurrentIdx((idx) => Math.min(items.length - 1, idx + 1));
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        setCurrentIdx((idx) => Math.max(0, idx - 1));
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [items.length, slideEditorOpen, deletingSlideOpen, coldCallOpen, feedbackMessage]);
+
+  useEffect(() => {
+    railItemRefs.current.get(currentIdx)?.scrollIntoView({
+      block: 'nearest',
+      behavior: 'smooth',
+    });
+  }, [currentIdx]);
 
   // Load chat messages when Chat AI opens
   useEffect(() => {
@@ -756,6 +791,10 @@ export function LectureViewerModal({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    if (el) railItemRefs.current.set(idx, el);
+                    else railItemRefs.current.delete(idx);
+                  }}
                   type="button"
                   onClick={() => setCurrentIdx(idx)}
                   title={`${item.displayLabel} — ${item.title}`}

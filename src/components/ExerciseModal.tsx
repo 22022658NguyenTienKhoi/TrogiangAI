@@ -145,7 +145,7 @@ export function ExerciseModal({
 
   // AI Question Generator Modal (from lecture slides/materials)
   const [aiGenOpen, setAiGenOpen] = useState(false);
-  const [aiGenCount, setAiGenCount] = useState(5);
+  const [aiGenCountInput, setAiGenCountInput] = useState('5');
   const [aiGenDifficulty, setAiGenDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
   const [aiGenSlideId, setAiGenSlideId] = useState('');
   const [aiGenSetTitle, setAiGenSetTitle] = useState(`Bộ đề AI - ${assistant.title}`);
@@ -533,6 +533,8 @@ export function ExerciseModal({
   const handleGenerateAiQuestions = async (e: React.FormEvent) => {
     e.preventDefault();
     setAiGenError(null);
+    const parsedCount = Math.min(30, Math.max(1, Math.round(Number(aiGenCountInput) || 5)));
+    setAiGenCountInput(String(parsedCount));
     setAiGenerating(true);
     try {
       const res = await authFetch(
@@ -540,7 +542,7 @@ export function ExerciseModal({
         {
           method: 'POST',
           body: JSON.stringify({
-            count: aiGenCount,
+            count: parsedCount,
             difficulty: aiGenDifficulty,
             questionSetTitle: aiGenSetTitle.trim() || `Bộ đề AI - ${assistant.title}`,
             assistantItemId: aiGenSlideId ? Number(aiGenSlideId) : null,
@@ -1777,18 +1779,35 @@ export function ExerciseModal({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block font-semibold text-slate-700">Số câu hỏi</label>
-                  <select
-                    value={aiGenCount}
-                    onChange={(e) => setAiGenCount(Number(e.target.value))}
-                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800"
-                  >
-                    <option value={3}>3 câu hỏi</option>
-                    <option value={5}>5 câu hỏi</option>
-                    <option value={8}>8 câu hỏi</option>
-                    <option value={10}>10 câu hỏi</option>
-                    <option value={15}>15 câu hỏi</option>
-                  </select>
+                  <label className="mb-1 block font-semibold text-slate-700">
+                    Số câu hỏi (1–30)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    required
+                    value={aiGenCountInput}
+                    onChange={(e) => setAiGenCountInput(e.target.value)}
+                    placeholder="Nhập số câu..."
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900 focus:border-purple-500 focus:outline-none"
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {[3, 5, 8, 10, 15, 20].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setAiGenCountInput(String(preset))}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                          aiGenCountInput === String(preset)
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-purple-100 hover:text-purple-700'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block font-semibold text-slate-700">Mức độ</label>

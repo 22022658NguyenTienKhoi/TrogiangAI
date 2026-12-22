@@ -2330,7 +2330,7 @@ app.post(
         focusNote?: string;
       };
 
-      const targetCount = Math.min(20, Math.max(1, Number(count) || 5));
+      const targetCount = Math.min(30, Math.max(1, Number(count) || 5));
       const [asst] = await db
         .select()
         .from(assistants)

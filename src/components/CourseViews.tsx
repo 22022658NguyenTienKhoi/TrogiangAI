@@ -507,8 +507,10 @@ export function CoursesCatalogView({
  * ========================================================= */
 export function ClassesDirectoryView({
   classes,
+  courses,
   loading,
   userRole,
+  onOpenCourse,
   onLoadClassStudents,
   onCreateClass,
   onUpdateClass,
@@ -518,13 +520,16 @@ export function ClassesDirectoryView({
   onDeleteClassStudent,
 }: {
   classes: ClassItem[];
+  courses: CourseItem[];
   loading: boolean;
   userRole: UserRole;
+  onOpenCourse: (course: CourseItem) => void;
   onLoadClassStudents: (classId: number) => Promise<ClassStudent[]>;
   onCreateClass: (payload: {
     name: string;
     description: string;
     studentCount: number;
+    courseIds: number[];
   }) => Promise<void>;
   onUpdateClass: (
     classId: number,
@@ -532,6 +537,7 @@ export function ClassesDirectoryView({
       name: string;
       description: string;
       studentCount: number;
+      courseIds: number[];
     },
   ) => Promise<void>;
   onDeleteClass: (classId: number) => Promise<void>;
@@ -548,6 +554,7 @@ export function ClassesDirectoryView({
 }) {
   const [search, setSearch] = useState('');
   const [activeClass, setActiveClass] = useState<ClassItem | null>(null);
+  const [classModalTab, setClassModalTab] = useState<'courses' | 'students'>('courses');
   const [students, setStudents] = useState<ClassStudent[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
 
@@ -558,8 +565,10 @@ export function ClassesDirectoryView({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [studentCount, setStudentCount] = useState('0');
+  const [selectedCourseIds, setSelectedCourseIds] = useState<number[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [updatingClassCourses, setUpdatingClassCourses] = useState(false);
 
   // Student CRUD inside Roster modal
   const [studentSearch, setStudentSearch] = useState('');
@@ -597,8 +606,9 @@ export function ClassesDirectoryView({
     );
   }, [students, studentSearch]);
 
-  const handleOpenClass = async (cls: ClassItem) => {
+  const handleOpenClass = async (cls: ClassItem, initialTab: 'courses' | 'students' = 'courses') => {
     setActiveClass(cls);
+    setClassModalTab(initialTab);
     setStudentSearch('');
     setStudentFormOpen(false);
     setLoadingStudents(true);
@@ -610,11 +620,18 @@ export function ClassesDirectoryView({
     }
   };
 
+  const toggleCourseId = (courseId: number) => {
+    setSelectedCourseIds((prev) =>
+      prev.includes(courseId) ? prev.filter((id) => id !== courseId) : [...prev, courseId],
+    );
+  };
+
   const openCreateClassModal = () => {
     setEditingClass(null);
     setName('');
     setDescription('');
     setStudentCount('0');
+    setSelectedCourseIds([]);
     setFormError(null);
     setClassModalOpen(true);
   };
@@ -624,8 +641,32 @@ export function ClassesDirectoryView({
     setName(cls.name);
     setDescription(cls.description ?? '');
     setStudentCount(String(cls.studentCount));
+    setSelectedCourseIds((cls.courses ?? []).map((c) => c.id));
     setFormError(null);
     setClassModalOpen(true);
+  };
+
+  const handleToggleCourseInActiveClass = async (courseId: number, attach: boolean) => {
+    if (!activeClass || updatingClassCourses) return;
+    setUpdatingClassCourses(true);
+    try {
+      const currentIds = (activeClass.courses ?? []).map((c) => c.id);
+      const nextIds = attach
+        ? Array.from(new Set([...currentIds, courseId]))
+        : currentIds.filter((id) => id !== courseId);
+      await onUpdateClass(activeClass.id, {
+        name: activeClass.name,
+        description: activeClass.description ?? '',
+        studentCount: activeClass.studentCount,
+        courseIds: nextIds,
+      });
+      const updatedCourses = courses
+        .filter((c) => nextIds.includes(c.id))
+        .map((c) => ({ id: c.id, code: c.code, title: c.title, semester: c.semester }));
+      setActiveClass((prev) => (prev ? { ...prev, courses: updatedCourses } : null));
+    } finally {
+      setUpdatingClassCourses(false);
+    }
   };
 
   const handleSubmitClass = async (e: React.FormEvent) => {
@@ -641,6 +682,7 @@ export function ClassesDirectoryView({
         name: name.trim(),
         description: description.trim(),
         studentCount: Math.max(0, parseInt(studentCount, 10) || 0),
+        courseIds: selectedCourseIds,
       };
       if (editingClass) {
         await onUpdateClass(editingClass.id, payload);
@@ -824,9 +866,43 @@ export function ClassesDirectoryView({
                     </div>
                   )}
                 </div>
-                <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3 text-xs font-medium text-slate-600 tabular-nums">
-                  <Users className="h-4 w-4 text-blue-600" />
-                  <span>{cls.studentCount} Sinh viên</span>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600 tabular-nums">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Users className="h-4 w-4 text-blue-600" />
+                      {cls.studentCount} Sinh viên
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <BookOpen className="h-4 w-4 text-indigo-600" />
+                      {(cls.courses ?? []).length} Môn học / Học phần
+                    </span>
+                  </div>
+
+                  {(cls.courses ?? []).length > 0 && (
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {(cls.courses ?? []).map((mc) => {
+                        const fullCourse = courses.find((c) => c.id === mc.id);
+                        return (
+                          <button
+                            key={mc.id}
+                            type="button"
+                            onClick={() => {
+                              if (fullCourse) onOpenCourse(fullCourse);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-600 hover:text-white transition-colors"
+                            title={`Mở môn học ${mc.title}`}
+                          >
+                            <span>{mc.title}</span>
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
@@ -902,6 +978,33 @@ export function ClassesDirectoryView({
                   className="h-10 w-full rounded-lg border border-slate-300 px-3.5 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
                 />
               </div>
+
+              {courses.length > 0 && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                    Môn học / Học phần của lớp (tùy chọn)
+                  </label>
+                  <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    {courses.map((c) => (
+                      <label
+                        key={c.id}
+                        className="flex cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs hover:bg-white"
+                      >
+                        <span className="flex items-center gap-2 font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={selectedCourseIds.includes(c.id)}
+                            onChange={() => toggleCourseId(c.id)}
+                            className="h-4 w-4 rounded text-blue-600"
+                          />
+                          <span>{c.title}</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">{c.code}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-6 flex justify-end gap-2.5">
@@ -930,22 +1033,22 @@ export function ClassesDirectoryView({
         </div>
       )}
 
-      {/* Student Roster Modal */}
+      {/* Class Detail Modal: Courses inside Class + Student Roster */}
       {activeClass && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <div className="flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">
-                  Danh sách lớp: {activeClass.name}
+                  Lớp học: {activeClass.name}
                 </h3>
                 <p className="text-xs text-slate-500 tabular-nums">
-                  Sĩ số khai báo: {activeClass.studentCount} sinh viên · Đã đồng bộ:{' '}
-                  {students.length} sinh viên
+                  {(activeClass.courses ?? []).length} môn học · Sĩ số khai báo:{' '}
+                  {activeClass.studentCount} sinh viên · Đã đồng bộ: {students.length} sinh viên
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                {canManage && (
+                {canManage && classModalTab === 'students' && (
                   <button
                     type="button"
                     onClick={openAddStudentForm}
@@ -965,7 +1068,113 @@ export function ClassesDirectoryView({
               </div>
             </div>
 
-            {studentFormOpen && (
+            <div className="flex items-center gap-6 border-b border-slate-200 bg-slate-50/70 px-6">
+              <button
+                type="button"
+                onClick={() => setClassModalTab('courses')}
+                className={`border-b-2 py-3 text-xs font-semibold transition-colors ${
+                  classModalTab === 'courses'
+                    ? 'border-blue-600 text-blue-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Môn học trong lớp ({(activeClass.courses ?? []).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setClassModalTab('students')}
+                className={`border-b-2 py-3 text-xs font-semibold transition-colors ${
+                  classModalTab === 'students'
+                    ? 'border-blue-600 text-blue-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Danh sách sinh viên ({students.length})
+              </button>
+            </div>
+
+            {classModalTab === 'courses' ? (
+              <div className="flex-1 space-y-5 overflow-y-auto p-6">
+                {canManage && courses.some((c) => !(activeClass.courses ?? []).some((ac) => ac.id === c.id)) && (
+                  <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+                    <div className="text-xs font-bold text-blue-900">Thêm môn học vào lớp này</div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {courses
+                        .filter((c) => !(activeClass.courses ?? []).some((ac) => ac.id === c.id))
+                        .map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            disabled={updatingClassCourses}
+                            onClick={() => void handleToggleCourseInActiveClass(c.id, true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-600 hover:text-white disabled:opacity-50"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>{c.title}</span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {(activeClass.courses ?? []).length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 py-12 text-center text-sm text-slate-500">
+                    Lớp học này chưa gắn môn học nào.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {(activeClass.courses ?? []).map((mc) => {
+                      const fullCourse = courses.find((c) => c.id === mc.id);
+                      return (
+                        <div
+                          key={mc.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2 text-xs text-slate-500">
+                              <span className="font-mono font-semibold text-slate-700">{mc.code}</span>
+                              <span>·</span>
+                              <span className="text-blue-700">{mc.semester}</span>
+                            </div>
+                            <h4 className="mt-1 text-base font-bold text-slate-900">{mc.title}</h4>
+                            {fullCourse?.description && (
+                              <p className="mt-0.5 text-xs text-slate-500">{fullCourse.description}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {fullCourse && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveClass(null);
+                                  onOpenCourse(fullCourse);
+                                }}
+                                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700"
+                              >
+                                <span>Vào môn học</span>
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {canManage && (
+                              <button
+                                type="button"
+                                disabled={updatingClassCourses}
+                                onClick={() => void handleToggleCourseInActiveClass(mc.id, false)}
+                                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                              >
+                                Gỡ khỏi lớp
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                {studentFormOpen && (
               <form
                 onSubmit={handleSubmitStudent}
                 className="border-b border-blue-100 bg-blue-50/50 px-6 py-4"
@@ -1113,6 +1322,8 @@ export function ClassesDirectoryView({
                 </table>
               )}
             </div>
+              </>
+            )}
           </div>
         </div>
       )}

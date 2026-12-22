@@ -21,11 +21,19 @@ export interface CourseItem {
   aiMaterialCount: number;
 }
 
+export interface ClassCourseSummary {
+  id: number;
+  code: string;
+  title: string;
+  semester: string;
+}
+
 export interface ClassItem {
   id: number;
   name: string;
   description: string | null;
   studentCount: number;
+  courses?: ClassCourseSummary[];
 }
 
 export interface ClassStudent {

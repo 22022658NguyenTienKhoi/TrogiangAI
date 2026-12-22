@@ -245,10 +245,13 @@ export default function App() {
     }
   }, []);
 
-  const loadCourseGrades = useCallback(async (courseId: number, classId: number) => {
+  const loadCourseGrades = useCallback(async (courseId: number, classId: number | null) => {
     setGradesLoading(true);
     try {
-      const res = await authFetch(`/api/courses/${courseId}/grades?classId=${classId}`);
+      const url = classId
+        ? `/api/courses/${courseId}/grades?classId=${classId}`
+        : `/api/courses/${courseId}/grades`;
+      const res = await authFetch(url);
       const data = await res.json();
       if (Array.isArray(data.grades)) setGrades(data.grades);
     } finally {
@@ -305,8 +308,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!selectedCourse || courseRoute !== 'grades' || !selectedGradeClassId) {
-      if (!selectedGradeClassId) setGrades([]);
+    if (!selectedCourse || courseRoute !== 'grades') {
       return;
     }
     void loadCourseGrades(selectedCourse.id, selectedGradeClassId);
@@ -387,6 +389,7 @@ export default function App() {
     name: string;
     description: string;
     studentCount: number;
+    courseIds: number[];
   }) => {
     const res = await authFetch('/api/classes', {
       method: 'POST',
@@ -396,7 +399,7 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể tạo lớp học mới.');
     }
-    await loadClasses();
+    await Promise.all([loadClasses(), loadCourses()]);
   };
 
   const handleUpdateClass = async (
@@ -405,6 +408,7 @@ export default function App() {
       name: string;
       description: string;
       studentCount: number;
+      courseIds: number[];
     },
   ) => {
     const res = await authFetch(`/api/classes/${classId}`, {
@@ -415,7 +419,7 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể cập nhật lớp học.');
     }
-    await loadClasses();
+    await Promise.all([loadClasses(), loadCourses()]);
   };
 
   const handleDeleteClass = async (classId: number) => {
@@ -577,7 +581,7 @@ export default function App() {
   const handleSaveGrades = async (
     updates: Array<{ id: number; selfStudyScore: number; quizAvgScore: number }>,
   ) => {
-    if (!selectedCourse || !selectedGradeClassId) return;
+    if (!selectedCourse) return;
     const res = await authFetch(`/api/courses/${selectedCourse.id}/grades`, {
       method: 'PATCH',
       body: JSON.stringify({ updates }),
@@ -587,7 +591,7 @@ export default function App() {
     }
   };
 
-  const handleSyncClassGrades = async (classId: number) => {
+  const handleSyncClassGrades = async (classId: number | null) => {
     if (!selectedCourse) return { syncedCount: 0 };
     const res = await authFetch(`/api/courses/${selectedCourse.id}/grades/sync`, {
       method: 'POST',
@@ -595,7 +599,7 @@ export default function App() {
     });
     const data = await res.json();
     if (res.ok) {
-      await loadCourseGrades(selectedCourse.id, classId);
+      await loadCourseGrades(selectedCourse.id, selectedGradeClassId);
     }
     return { syncedCount: Number(data.syncedCount ?? 0) };
   };
@@ -610,10 +614,10 @@ export default function App() {
     }
   };
 
-  const handleExportGradesCsv = async (classId: number) => {
+  const handleExportGradesCsv = async (classId: number | null) => {
     if (!selectedCourse) return;
     const res = await authFetch(
-      `/api/courses/${selectedCourse.id}/grades/export?classId=${classId}`,
+      `/api/courses/${selectedCourse.id}/grades/export${classId ? `?classId=${classId}` : ''}`,
     );
     if (!res.ok) return;
     const blob = await res.blob();
@@ -876,8 +880,10 @@ export default function App() {
               {globalRoute === 'classes' && (
                 <ClassesDirectoryView
                   classes={classes}
+                  courses={courses}
                   loading={classesLoading}
                   userRole={appUser.activeRole}
+                  onOpenCourse={handleOpenCourse}
                   onLoadClassStudents={handleLoadClassStudents}
                   onCreateClass={handleCreateClass}
                   onUpdateClass={handleUpdateClass}

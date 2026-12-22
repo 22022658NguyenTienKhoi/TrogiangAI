@@ -828,6 +828,7 @@ app.post('/api/classes', requireAuth, async (req: AuthRequest, res) => {
       name?: unknown;
       description?: unknown;
       studentCount?: unknown;
+      courseIds?: unknown;
     };
 
     const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -866,7 +867,21 @@ app.post('/api/classes', requireAuth, async (req: AuthRequest, res) => {
       })
       .returning();
 
-    res.status(201).json({ classItem: created });
+    const courseIds = Array.isArray(body.courseIds)
+      ? Array.from(
+          new Set(body.courseIds.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)),
+        )
+      : [];
+    if (courseIds.length > 0) {
+      await db
+        .insert(courseClasses)
+        .values(courseIds.map((courseId) => ({ courseId, classId: created.id })))
+        .onConflictDoNothing();
+    }
+
+    const allWithCourses = await listClasses();
+    const enriched = allWithCourses.find((c) => c.id === created.id) ?? created;
+    res.status(201).json({ classItem: enriched });
   } catch (error) {
     console.error('POST /api/classes failed:', error);
     res.status(500).json({ error: 'Không thể tạo lớp học mới.' });
@@ -903,6 +918,7 @@ app.patch('/api/classes/:classId', requireAuth, async (req: AuthRequest, res) =>
       name?: unknown;
       description?: unknown;
       studentCount?: unknown;
+      courseIds?: unknown;
     };
 
     const name = typeof body.name === 'string' ? body.name.trim() : existingClass.name;
@@ -948,7 +964,25 @@ app.patch('/api/classes/:classId', requireAuth, async (req: AuthRequest, res) =>
       .where(eq(classes.id, classId))
       .returning();
 
-    res.json({ classItem: updated });
+    if (Array.isArray(body.courseIds)) {
+      const nextCourseIds = Array.from(
+        new Set(body.courseIds.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)),
+      );
+      await db.delete(courseClasses).where(eq(courseClasses.classId, classId));
+      if (nextCourseIds.length > 0) {
+        await db
+          .insert(courseClasses)
+          .values(nextCourseIds.map((courseId) => ({ courseId, classId })))
+          .onConflictDoNothing();
+        for (const cId of nextCourseIds) {
+          await syncClassStudentsToCourseGrades(cId, classId);
+        }
+      }
+    }
+
+    const allWithCourses = await listClasses();
+    const enriched = allWithCourses.find((c) => c.id === updated.id) ?? updated;
+    res.json({ classItem: enriched });
   } catch (error) {
     console.error('PATCH /api/classes/:classId failed:', error);
     res.status(500).json({ error: 'Không thể cập nhật lớp học.' });
@@ -2955,13 +2989,28 @@ app.post('/api/courses/:courseId/grades/sync', requireAuth, async (req: AuthRequ
       return;
     }
     const courseId = Number(req.params.courseId);
-    const classId = Number((req.body as { classId?: number })?.classId);
-    if (!Number.isInteger(courseId) || !Number.isInteger(classId) || classId <= 0) {
-      res.status(400).json({ error: 'Mã học phần hoặc mã lớp không hợp lệ.' });
+    const rawClassId = (req.body as { classId?: number | null })?.classId;
+    if (!Number.isInteger(courseId) || courseId <= 0) {
+      res.status(400).json({ error: 'Mã học phần không hợp lệ.' });
       return;
     }
-    const result = await syncClassStudentsToCourseGrades(courseId, classId);
-    res.json(result);
+
+    if (rawClassId && Number(rawClassId) > 0) {
+      const result = await syncClassStudentsToCourseGrades(courseId, Number(rawClassId));
+      res.json(result);
+      return;
+    }
+
+    const linked = await db
+      .select({ classId: courseClasses.classId })
+      .from(courseClasses)
+      .where(eq(courseClasses.courseId, courseId));
+    let totalSynced = 0;
+    for (const row of linked) {
+      const r = await syncClassStudentsToCourseGrades(courseId, row.classId);
+      totalSynced += r.syncedCount;
+    }
+    res.json({ syncedCount: totalSynced });
   } catch (error) {
     console.error('POST /api/courses/:courseId/grades/sync failed:', error);
     res.status(500).json({ error: 'Không thể đồng bộ sinh viên vào bảng điểm.' });

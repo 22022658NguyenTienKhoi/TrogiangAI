@@ -121,7 +121,35 @@ export async function listCoursesWithCounts() {
 
 export async function listClasses() {
   try {
-    return await db.select().from(classes).orderBy(asc(classes.id));
+    const [allClasses, links] = await Promise.all([
+      db.select().from(classes).orderBy(asc(classes.id)),
+      db
+        .select({
+          classId: courseClasses.classId,
+          id: courses.id,
+          code: courses.code,
+          title: courses.title,
+          semester: courses.semester,
+        })
+        .from(courseClasses)
+        .innerJoin(courses, eq(courseClasses.courseId, courses.id))
+        .orderBy(asc(courses.id)),
+    ]);
+
+    const coursesByClass = new Map<
+      number,
+      Array<{ id: number; code: string; title: string; semester: string }>
+    >();
+    for (const l of links) {
+      const list = coursesByClass.get(l.classId) ?? [];
+      list.push({ id: l.id, code: l.code, title: l.title, semester: l.semester });
+      coursesByClass.set(l.classId, list);
+    }
+
+    return allClasses.map((c) => ({
+      ...c,
+      courses: coursesByClass.get(c.id) ?? [],
+    }));
   } catch (error) {
     console.error('Failed to list classes:', error);
     throw new Error('Không thể tải danh sách lớp học.', { cause: error });
@@ -358,11 +386,12 @@ export async function listCourseGrades(courseId: number, classId?: number) {
       conditions.push(eq(gradeRecords.classId, classId));
     }
 
-    return await db
+    const persistedRows = await db
       .select({
         id: gradeRecords.id,
         userId: users.id,
         studentCode: enrollments.studentCode,
+        fallbackStudentCode: users.studentCode,
         lastName: enrollments.lastName,
         firstName: enrollments.firstName,
         fullName: users.fullName,
@@ -376,13 +405,138 @@ export async function listCourseGrades(courseId: number, classId?: number) {
       })
       .from(gradeRecords)
       .innerJoin(users, eq(gradeRecords.userId, users.id))
-      .innerJoin(classes, eq(gradeRecords.classId, classes.id))
-      .innerJoin(
+      .leftJoin(classes, eq(gradeRecords.classId, classes.id))
+      .leftJoin(
         enrollments,
         and(eq(enrollments.userId, users.id), eq(enrollments.classId, classes.id)),
       )
       .where(and(...conditions))
-      .orderBy(asc(enrollments.id));
+      .orderBy(asc(gradeRecords.id));
+
+    const formattedPersisted = persistedRows.map((r) => {
+      const parts = r.fullName.trim().split(/\s+/);
+      const fallbackLast = parts.length > 1 ? parts.slice(0, -1).join(' ') : '';
+      const fallbackFirst = parts[parts.length - 1] || r.fullName;
+      return {
+        id: r.id,
+        userId: r.userId,
+        studentCode: r.studentCode ?? r.fallbackStudentCode ?? '—',
+        lastName: r.lastName ?? fallbackLast,
+        firstName: r.firstName ?? fallbackFirst,
+        fullName: r.fullName,
+        email: r.email,
+        classId: r.classId ?? 0,
+        className: r.className ?? 'Chưa phân lớp',
+        selfStudyScore: r.selfStudyScore,
+        quizAvgScore: r.quizAvgScore,
+        slidesCompleted: r.slidesCompleted,
+        totalSlides: r.totalSlides,
+      };
+    });
+
+    // When viewing a whole course (no specific class filter), also include learners
+    // who studied slides or submitted quizzes in this course without being in a class.
+    if (classId) {
+      return formattedPersisted;
+    }
+
+    const recordedUserIds = new Set(formattedPersisted.map((r) => r.userId));
+    const courseAssts = await db
+      .select({ id: assistants.id })
+      .from(assistants)
+      .where(eq(assistants.courseId, courseId));
+    const asstIds = courseAssts.map((a) => a.id);
+    if (asstIds.length === 0) {
+      return formattedPersisted;
+    }
+
+    const [courseSlides, progressRows, attemptRows] = await Promise.all([
+      db
+        .select({ id: assistantItems.id })
+        .from(assistantItems)
+        .where(inArray(assistantItems.assistantId, asstIds)),
+      db
+        .select({
+          userId: slideProgress.userId,
+          assistantItemId: slideProgress.assistantItemId,
+        })
+        .from(slideProgress)
+        .where(inArray(slideProgress.assistantId, asstIds)),
+      db
+        .select({
+          userId: quizAttempts.userId,
+          score: quizAttempts.score,
+        })
+        .from(quizAttempts)
+        .where(
+          and(inArray(quizAttempts.assistantId, asstIds), eq(quizAttempts.status, 'submitted')),
+        ),
+    ]);
+
+    const extraUserIds = new Set<number>();
+    const slidesByUser = new Map<number, Set<number>>();
+    for (const p of progressRows) {
+      if (!recordedUserIds.has(p.userId)) extraUserIds.add(p.userId);
+      const set = slidesByUser.get(p.userId) ?? new Set<number>();
+      set.add(p.assistantItemId);
+      slidesByUser.set(p.userId, set);
+    }
+
+    const scoresByUser = new Map<number, number[]>();
+    for (const a of attemptRows) {
+      if (!recordedUserIds.has(a.userId)) extraUserIds.add(a.userId);
+      const arr = scoresByUser.get(a.userId) ?? [];
+      arr.push(a.score);
+      scoresByUser.set(a.userId, arr);
+    }
+
+    if (extraUserIds.size === 0) {
+      return formattedPersisted;
+    }
+
+    const extraUsers = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        studentCode: users.studentCode,
+      })
+      .from(users)
+      .where(inArray(users.id, Array.from(extraUserIds)))
+      .orderBy(asc(users.id));
+
+    const totalSlides = courseSlides.length;
+    const computedRows = extraUsers.map((u) => {
+      const completed = slidesByUser.get(u.id)?.size ?? 0;
+      const selfStudyScore =
+        totalSlides > 0 ? Math.round((completed / totalSlides) * 10 * 100) / 100 : 0;
+      const scores = scoresByUser.get(u.id) ?? [];
+      const quizAvgScore =
+        scores.length > 0
+          ? Math.round((scores.reduce((s, v) => s + v, 0) / scores.length) * 100) / 100
+          : 0;
+      const parts = u.fullName.trim().split(/\s+/);
+      const lastName = parts.length > 1 ? parts.slice(0, -1).join(' ') : '';
+      const firstName = parts[parts.length - 1] || u.fullName;
+
+      return {
+        id: -u.id,
+        userId: u.id,
+        studentCode: u.studentCode ?? '—',
+        lastName,
+        firstName,
+        fullName: u.fullName,
+        email: u.email,
+        classId: 0,
+        className: 'Chưa phân lớp',
+        selfStudyScore,
+        quizAvgScore,
+        slidesCompleted: completed,
+        totalSlides,
+      };
+    });
+
+    return [...formattedPersisted, ...computedRows];
   } catch (error) {
     console.error('Failed to load grade records:', error);
     throw new Error('Không thể tải bảng điểm sinh viên.', { cause: error });
@@ -394,7 +548,9 @@ export async function updateGradeRecordsBatch(
   updates: Array<{ id: number; selfStudyScore: number; quizAvgScore: number }>,
 ) {
   try {
+    let updatedCount = 0;
     for (const u of updates) {
+      if (!Number.isInteger(u.id) || u.id <= 0) continue;
       const selfStudy = Math.max(0, Math.min(10, Number(u.selfStudyScore) || 0));
       const quizAvg = Math.max(0, Math.min(10, Number(u.quizAvgScore) || 0));
       await db
@@ -405,8 +561,9 @@ export async function updateGradeRecordsBatch(
           updatedAt: new Date(),
         })
         .where(and(eq(gradeRecords.id, u.id), eq(gradeRecords.courseId, courseId)));
+      updatedCount += 1;
     }
-    return { updatedCount: updates.length };
+    return { updatedCount };
   } catch (error) {
     console.error('Failed to update grades:', error);
     throw new Error('Không thể lưu chỉnh sửa điểm số.', { cause: error });

@@ -425,9 +425,9 @@ export function GradebookView({
   onSaveGrades: (
     updates: Array<{ id: number; selfStudyScore: number; quizAvgScore: number }>,
   ) => Promise<void>;
-  onSyncClassGrades: (classId: number) => Promise<{ syncedCount: number }>;
+  onSyncClassGrades: (classId: number | null) => Promise<{ syncedCount: number }>;
   onDeleteGrade: (gradeId: number) => Promise<void>;
-  onExportCsv: (classId: number) => Promise<void>;
+  onExportCsv: (classId: number | null) => Promise<void>;
 }) {
   const [nameFilter, setNameFilter] = useState('all');
   const [emailFilter, setEmailFilter] = useState('all');
@@ -455,10 +455,12 @@ export function GradebookView({
   const startEditing = () => {
     const initial: Record<number, { selfStudyScore: string; quizAvgScore: string }> = {};
     for (const r of grades) {
-      initial[r.id] = {
-        selfStudyScore: String(r.selfStudyScore),
-        quizAvgScore: String(r.quizAvgScore),
-      };
+      if (r.id > 0) {
+        initial[r.id] = {
+          selfStudyScore: String(r.selfStudyScore),
+          quizAvgScore: String(r.quizAvgScore),
+        };
+      }
     }
     setDraftScores(initial);
     setIsEditing(true);
@@ -483,7 +485,6 @@ export function GradebookView({
   };
 
   const handleExport = async () => {
-    if (!selectedClassId) return;
     setExporting(true);
     try {
       await onExportCsv(selectedClassId);
@@ -493,14 +494,13 @@ export function GradebookView({
   };
 
   const handleSyncGrades = async () => {
-    if (!selectedClassId) return;
     setSyncing(true);
     try {
       const res = await onSyncClassGrades(selectedClassId);
       setSavedNotice(
         res.syncedCount > 0
           ? `Đã đồng bộ thêm ${res.syncedCount} sinh viên từ lớp.`
-          : 'Danh sách điểm đã đồng bộ đầy đủ với lớp.',
+          : 'Danh sách điểm đã đồng bộ đầy đủ.',
       );
       setTimeout(() => setSavedNotice(null), 3500);
     } finally {
@@ -533,9 +533,7 @@ export function GradebookView({
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                Lớp <span className="text-red-500">*</span>
-              </label>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">Lớp học</label>
               <select
                 value={selectedClassId ? String(selectedClassId) : ''}
                 onChange={(e) => {
@@ -547,7 +545,7 @@ export function GradebookView({
                 }}
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
               >
-                <option value="">Chọn lớp...</option>
+                <option value="">Tất cả trong môn học (gồm học viên chưa phân lớp)</option>
                 {classes.map((c) => (
                   <option key={c.id} value={String(c.id)}>
                     {c.name}
@@ -559,15 +557,15 @@ export function GradebookView({
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">Họ tên</label>
               <select
-                disabled={!selectedClassId}
+                disabled={grades.length === 0}
                 value={nameFilter}
                 onChange={(e) => setNameFilter(e.target.value)}
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 disabled:bg-slate-50 disabled:text-slate-400"
               >
-                <option value="all">Tất cả sinh viên</option>
-                {grades.map((g) => (
-                  <option key={g.id} value={g.fullName}>
-                    {g.fullName}
+                <option value="all">Tất cả học viên</option>
+                {Array.from(new Set(grades.map((g) => g.fullName))).map((fullName) => (
+                  <option key={fullName} value={fullName}>
+                    {fullName}
                   </option>
                 ))}
               </select>
@@ -576,15 +574,15 @@ export function GradebookView({
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">Email</label>
               <select
-                disabled={!selectedClassId}
+                disabled={grades.length === 0}
                 value={emailFilter}
                 onChange={(e) => setEmailFilter(e.target.value)}
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 disabled:bg-slate-50 disabled:text-slate-400"
               >
                 <option value="all">Tất cả email</option>
-                {grades.map((g) => (
-                  <option key={g.id} value={g.email}>
-                    {g.email}
+                {Array.from(new Set(grades.map((g) => g.email))).map((email) => (
+                  <option key={email} value={email}>
+                    {email}
                   </option>
                 ))}
               </select>
@@ -595,16 +593,14 @@ export function GradebookView({
           <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
             <div className="space-y-0.5 text-sm">
               <div className="text-slate-600">
-                Lớp:{' '}
+                Phạm vi:{' '}
                 <span className="font-semibold text-blue-600">
-                  {selectedClass ? selectedClass.name : 'Chưa chọn'}
+                  {selectedClass ? `Lớp ${selectedClass.name}` : 'Toàn bộ môn học (không cần chọn lớp)'}
                 </span>
               </div>
               <div className="text-slate-600 tabular-nums">
-                Sinh viên:{' '}
-                <span className="font-semibold text-blue-600">
-                  {selectedClass ? selectedClass.studentCount : 0}
-                </span>
+                Học viên:{' '}
+                <span className="font-semibold text-blue-600">{filteredRows.length}</span>
               </div>
             </div>
 
@@ -615,19 +611,21 @@ export function GradebookView({
                 </span>
               )}
 
-              <button
-                type="button"
-                disabled={!selectedClassId || syncing}
-                onClick={() => void handleSyncGrades()}
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-                <span>{syncing ? 'Đang đồng bộ...' : 'Đồng bộ SV lớp'}</span>
-              </button>
+              {classes.length > 0 && (
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => void handleSyncGrades()}
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+                  <span>{syncing ? 'Đang đồng bộ...' : 'Đồng bộ SV lớp'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
-                disabled={!selectedClassId || exporting}
+                disabled={filteredRows.length === 0 || exporting}
                 onClick={() => void handleExport()}
                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
               >
@@ -657,7 +655,7 @@ export function GradebookView({
               ) : (
                 <button
                   type="button"
-                  disabled={!selectedClassId || filteredRows.length === 0}
+                  disabled={!filteredRows.some((r) => r.id > 0)}
                   onClick={startEditing}
                   className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#5B5CE6] px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45"
                 >
@@ -669,18 +667,18 @@ export function GradebookView({
           </div>
         </div>
 
-        {/* Grade Table or Empty Filter State matching video 05:58 */}
+        {/* Grade Table or Empty State */}
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-          {!selectedClassId ? (
+          {loading ? (
+            <div className="py-16 text-center text-sm text-slate-500">Đang tải bảng điểm...</div>
+          ) : filteredRows.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
               <Filter className="h-9 w-9 text-slate-300" />
-              <h3 className="mt-3 text-base font-bold text-slate-800">Chọn bộ lọc để xem điểm</h3>
-              <p className="mt-1 text-sm text-slate-500">
-                Sử dụng các bộ lọc bên trên để hiển thị điểm số sinh viên.
+              <h3 className="mt-3 text-base font-bold text-slate-800">Chưa có dữ liệu điểm trong môn học này</h3>
+              <p className="mt-1 max-w-md text-sm text-slate-500">
+                Học viên sẽ tự động xuất hiện tại đây ngay khi xem slide hoặc nộp bài tập trong môn học, hoặc bạn có thể gắn lớp vào môn rồi bấm &ldquo;Đồng bộ SV lớp&rdquo;.
               </p>
             </div>
-          ) : loading ? (
-            <div className="py-16 text-center text-sm text-slate-500">Đang tải bảng điểm...</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -752,14 +750,18 @@ export function GradebookView({
                         </td>
                         {isEditing && (
                           <td className="px-4 py-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => setDeletingGrade(row)}
-                              className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                              title="Xóa bản ghi điểm"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {row.id > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setDeletingGrade(row)}
+                                className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                title="Xóa bản ghi điểm"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Tự động</span>
+                            )}
                           </td>
                         )}
                       </tr>

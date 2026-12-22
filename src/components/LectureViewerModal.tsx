@@ -898,14 +898,14 @@ export function LectureViewerModal({
           {/* Center Canvas + Lesson Content Split */}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
             {/* 16:9 Slide / Video Stage */}
-            <div className="flex min-w-0 flex-1 flex-col items-center justify-center bg-slate-50/70 p-4 sm:p-6 lg:overflow-y-auto">
+            <div className="flex min-w-0 flex-1 flex-col items-center justify-center bg-slate-100/70 p-3 sm:p-5 lg:overflow-y-auto">
               {loading || !currentItem ? (
                 <div className="flex items-center gap-2 text-sm text-slate-500">
                   <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
                   <span>Đang tải slide bài giảng...</span>
                 </div>
               ) : currentItem.itemType === 'video' ? (
-                <div className="relative aspect-video w-full max-w-4xl overflow-hidden rounded-2xl bg-[#0F172A] text-white shadow-xl">
+                <div className="relative aspect-video w-full max-w-5xl overflow-hidden rounded-2xl bg-[#0F172A] text-white shadow-xl">
                   <div className="flex h-full flex-col justify-between p-6 sm:p-12">
                     <div className="flex items-center justify-between text-xs text-slate-300">
                       <span className="font-semibold uppercase tracking-wider text-amber-400">
@@ -1756,6 +1756,7 @@ function PdfSlideCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [rendering, setRendering] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [aspectRatio, setAspectRatio] = useState(16 / 9);
 
   useEffect(() => {
     let cancelled = false;
@@ -1771,15 +1772,19 @@ function PdfSlideCanvas({
         const page = await pdfDoc.getPage(safePageNum);
         if (cancelled) return;
 
+        const baseViewport = page.getViewport({ scale: 1 });
+        if (baseViewport.width > 0 && baseViewport.height > 0) {
+          setAspectRatio(baseViewport.width / baseViewport.height);
+        }
+
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        const baseViewport = page.getViewport({ scale: 1 });
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        const targetWidth = 1040 * dpr;
-        const scale = Math.max(1.2, Math.min(3.5, targetWidth / Math.max(1, baseViewport.width)));
+        const targetWidth = 1440 * dpr;
+        const scale = Math.max(1.4, Math.min(3.8, targetWidth / Math.max(1, baseViewport.width)));
         const viewport = page.getViewport({ scale });
 
         canvas.width = Math.floor(viewport.width);
@@ -1806,19 +1811,22 @@ function PdfSlideCanvas({
   }, [materialId, pageNumber, preferPdfPreview, loadPdfDocument]);
 
   return (
-    <div className="relative flex w-full max-w-4xl items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+    <div
+      className="relative flex items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
+      style={{
+        width: `min(100%, 1240px, calc((100dvh - 148px) * ${aspectRatio}))`,
+        aspectRatio: String(aspectRatio),
+      }}
+    >
       {error ? (
-        <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 p-8 text-center">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-8 text-center">
           <p className="text-sm font-medium text-red-600">{error}</p>
           <p className="text-xs text-slate-500">
             Hãy nhấn &ldquo;Nạp lại từ file&rdquo; hoặc kiểm tra lại tệp học liệu gốc.
           </p>
         </div>
       ) : (
-        <canvas
-          ref={canvasRef}
-          className="block max-h-[70vh] w-full object-contain bg-white"
-        />
+        <canvas ref={canvasRef} className="block h-full w-full bg-white" />
       )}
       {rendering && !error && (
         <div className="absolute inset-0 flex items-center justify-center bg-white/80 backdrop-blur-[1px]">
@@ -1860,13 +1868,13 @@ function ImageSlideCanvas({
   }, [materialId, loadImageSlideUrl]);
 
   return (
-    <div className="relative flex w-full max-w-4xl items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+    <div className="relative flex w-full max-w-6xl items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
       {error ? (
         <div className="flex aspect-video w-full items-center justify-center p-8 text-sm text-red-600">
           {error}
         </div>
       ) : src ? (
-        <img src={src} alt={title} className="max-h-[70vh] w-full object-contain bg-slate-950" />
+        <img src={src} alt={title} className="max-h-[calc(100dvh-148px)] w-full object-contain bg-slate-950" />
       ) : (
         <div className="flex aspect-video w-full items-center justify-center gap-2 text-sm text-slate-500">
           <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
@@ -1917,7 +1925,7 @@ function SlideCanvas({
 
   if (p.theme === 'cover') {
     return (
-      <div className="relative flex aspect-video w-full max-w-4xl flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#6B0F23] via-[#8F152F] to-[#4C0B19] p-10 text-white shadow-xl">
+      <div className="relative flex aspect-video w-full max-w-5xl flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#6B0F23] via-[#8F152F] to-[#4C0B19] p-10 text-white shadow-xl">
         <div className="flex items-center justify-between border-b border-white/15 pb-5">
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-white font-bold text-[#8F152F] shadow">
@@ -1947,7 +1955,7 @@ function SlideCanvas({
 
   if (p.theme === 'callout') {
     return (
-      <div className="relative flex aspect-video w-full max-w-4xl flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#6B0F23] via-[#7E142A] to-[#490A17] p-10 text-white shadow-xl">
+      <div className="relative flex aspect-video w-full max-w-5xl flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#6B0F23] via-[#7E142A] to-[#490A17] p-10 text-white shadow-xl">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold tracking-widest text-amber-300">{p.kicker}</span>
           <span className="font-mono text-xs text-rose-200/75 tabular-nums">{p.pageTag}</span>
@@ -1969,7 +1977,7 @@ function SlideCanvas({
 
   if (p.theme === 'code') {
     return (
-      <div className="relative flex aspect-video w-full max-w-4xl flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 bg-white p-10 shadow-xl">
+      <div className="relative flex aspect-video w-full max-w-5xl flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 bg-white p-10 shadow-xl">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold tracking-widest text-[#8F152F]">{p.kicker}</span>
           <span className="font-mono text-xs text-slate-400 tabular-nums">{p.pageTag}</span>
@@ -1989,7 +1997,7 @@ function SlideCanvas({
 
   // Objectives / Architecture / Comparison white-board slide
   return (
-    <div className="relative flex aspect-video w-full max-w-4xl flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 bg-white p-10 shadow-xl">
+    <div className="relative flex aspect-video w-full max-w-5xl flex-col justify-between overflow-hidden rounded-2xl border border-slate-200 bg-white p-10 shadow-xl">
       <div className="flex items-center justify-between">
         <span className="text-xs font-bold tracking-widest text-[#8F152F]">
           {p.kicker || 'NỘI DUNG CHÍNH'}

@@ -18,7 +18,9 @@ export const users = pgTable('users', {
   fullName: text('full_name').notNull(),
   studentCode: text('student_code'),
   avatarUrl: text('avatar_url'),
-  activeRole: text('active_role').notNull().default('instructor'), // 'admin' | 'instructor' | 'student'
+  passwordHash: text('password_hash'),
+  baseRole: text('base_role').notNull().default('student'), // 'admin' | 'instructor' | 'student'
+  activeRole: text('active_role').notNull().default('student'), // 'admin' | 'instructor' | 'student'
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

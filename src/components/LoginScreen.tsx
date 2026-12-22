@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, Mail, User, X, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { Eye, EyeOff, Lock, Mail, User, X, AlertCircle, Loader2 } from 'lucide-react';
 import {
-  resetPassword,
-  signInWithEmail,
   signInWithGoogle,
-  signUpWithEmail,
+  signInWithLocalEmail,
+  signUpWithLocalEmail,
 } from '../lib/firebase.ts';
 import { CircuitSvgOverlay, RobotLogo } from './CircuitBackdrop.tsx';
 
@@ -15,21 +14,10 @@ interface LoginScreenProps {
 function mapAuthError(err: unknown): string {
   const msg = err instanceof Error ? err.message : '';
   if (msg.includes('popup-closed')) return 'Bạn đã đóng cửa sổ đăng nhập Google.';
-  if (msg.includes('invalid-credential') || msg.includes('wrong-password') || msg.includes('user-not-found')) {
-    return 'Email hoặc mật khẩu không chính xác.';
+  if (msg.includes('unauthorized-domain')) {
+    return 'Tên miền/IP hiện tại chưa được cấp phép Google SSO. Vui lòng đăng nhập bằng Email & Mật khẩu bên trên.';
   }
-  if (msg.includes('email-already-in-use')) {
-    return 'Email này đã được đăng ký. Vui lòng chuyển sang Đăng nhập.';
-  }
-  if (msg.includes('weak-password')) {
-    return 'Mật khẩu phải có ít nhất 6 ký tự.';
-  }
-  if (msg.includes('invalid-email')) {
-    return 'Địa chỉ email không hợp lệ.';
-  }
-  if (msg.includes('too-many-requests')) {
-    return 'Quá nhiều lần thử. Vui lòng đợi ít phút rồi thử lại.';
-  }
+  if (msg) return msg;
   return 'Không thể xác thực tài khoản lúc này. Vui lòng thử lại.';
 }
 
@@ -42,12 +30,10 @@ export function LoginScreen({ onSignedIn }: LoginScreenProps) {
   const [submitting, setSubmitting] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
-  const [toastSuccess, setToastSuccess] = useState<string | null>(null);
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setToastError(null);
-    setToastSuccess(null);
     if (mode === 'signup' && !fullName.trim()) {
       setToastError('Vui lòng nhập họ và tên.');
       return;
@@ -55,9 +41,9 @@ export function LoginScreen({ onSignedIn }: LoginScreenProps) {
     setSubmitting(true);
     try {
       if (mode === 'signup') {
-        await signUpWithEmail(email.trim(), password, fullName.trim());
+        await signUpWithLocalEmail(email.trim(), password, fullName.trim());
       } else {
-        await signInWithEmail(email.trim(), password);
+        await signInWithLocalEmail(email.trim(), password);
       }
       onSignedIn?.();
     } catch (err: unknown) {
@@ -67,24 +53,8 @@ export function LoginScreen({ onSignedIn }: LoginScreenProps) {
     }
   };
 
-  const handleForgotPassword = async () => {
-    setToastError(null);
-    setToastSuccess(null);
-    if (!email.trim()) {
-      setToastError('Vui lòng nhập địa chỉ email trước khi đặt lại mật khẩu.');
-      return;
-    }
-    try {
-      await resetPassword(email.trim());
-      setToastSuccess('Đã gửi liên kết đặt lại mật khẩu tới email của bạn.');
-    } catch (err: unknown) {
-      setToastError(mapAuthError(err));
-    }
-  };
-
   const handleGoogleLogin = async () => {
     setToastError(null);
-    setToastSuccess(null);
     setOauthLoading(true);
     try {
       await signInWithGoogle();
@@ -110,24 +80,6 @@ export function LoginScreen({ onSignedIn }: LoginScreenProps) {
           <button
             type="button"
             onClick={() => setToastError(null)}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-            aria-label="Đóng thông báo"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {toastSuccess && (
-        <div
-          role="status"
-          className="fixed left-1/2 top-5 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-start gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-3.5 text-sm text-slate-800 shadow-xl"
-        >
-          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
-          <div className="flex-1 leading-snug">{toastSuccess}</div>
-          <button
-            type="button"
-            onClick={() => setToastSuccess(null)}
             className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
             aria-label="Đóng thông báo"
           >
@@ -232,23 +184,12 @@ export function LoginScreen({ onSignedIn }: LoginScreenProps) {
             </div>
 
             <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <label
-                  htmlFor="login-password"
-                  className="block text-sm font-medium text-blue-50"
-                >
-                  Mật khẩu
-                </label>
-                {mode === 'signin' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleForgotPassword()}
-                    className="text-xs font-medium text-blue-200 hover:text-white hover:underline"
-                  >
-                    Quên mật khẩu?
-                  </button>
-                )}
-              </div>
+              <label
+                htmlFor="login-password"
+                className="mb-1.5 block text-sm font-medium text-blue-50"
+              >
+                Mật khẩu
+              </label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input

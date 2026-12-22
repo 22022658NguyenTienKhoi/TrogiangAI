@@ -7,6 +7,7 @@ export interface AppUser {
   fullName: string;
   studentCode: string | null;
   avatarUrl: string | null;
+  baseRole: UserRole;
   activeRole: UserRole;
 }
 

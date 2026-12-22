@@ -1,7 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Loader2, Menu } from 'lucide-react';
-import { auth, authFetch, logOut } from './lib/firebase.ts';
+import {
+  auth,
+  authFetch,
+  getLocalToken,
+  logOut,
+  onLocalAuthChange,
+  setLocalToken,
+} from './lib/firebase.ts';
 import { CircuitSvgOverlay } from './components/CircuitBackdrop.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { Sidebar, type CourseRoute, type GlobalRoute } from './components/Sidebar.tsx';
@@ -37,6 +44,7 @@ import {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
+  const [localToken, setLocalTokenState] = useState<string | null>(() => getLocalToken());
   const [appUser, setAppUser] = useState<AppUser | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -113,28 +121,42 @@ export default function App() {
     }
   };
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state & local auth token
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
+    const unsubFb = onAuthStateChanged(auth, (u) => {
       setFbUser(u);
       setAuthReady(true);
-      if (!u) {
+      if (!u && !getLocalToken()) {
         setAppUser(null);
         setSelectedCourse(null);
       }
     });
-    return () => unsub();
+    const unsubLocal = onLocalAuthChange((tok) => {
+      setLocalTokenState(tok);
+      if (!tok && !auth.currentUser) {
+        setAppUser(null);
+        setSelectedCourse(null);
+      }
+    });
+    return () => {
+      unsubFb();
+      unsubLocal();
+    };
   }, []);
 
   // Sync user with PostgreSQL once authenticated
   useEffect(() => {
-    if (!fbUser) return;
+    if (!fbUser && !localToken) return;
     let active = true;
     setProfileLoading(true);
     setGlobalError(null);
     void authFetch('/api/me')
       .then(async (res) => {
         const data = await res.json();
+        if (res.status === 401 && localToken) {
+          setLocalToken(null);
+          return;
+        }
         if (!res.ok) throw new Error(data.error || 'Không thể tải thông tin tài khoản.');
         if (active) setAppUser(data.user);
       })
@@ -149,7 +171,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [fbUser]);
+  }, [fbUser, localToken]);
 
   // Load Global Data based on route
   const loadCourses = useCallback(async () => {
@@ -742,8 +764,10 @@ export default function App() {
     };
   };
 
+  const isAuthenticated = Boolean(fbUser || localToken);
+
   // Loading auth state
-  if (!authReady || (fbUser && profileLoading && !appUser)) {
+  if ((!authReady && !localToken) || (isAuthenticated && profileLoading && !appUser)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9]">
         <div className="flex items-center gap-3 rounded-2xl bg-white px-7 py-5 shadow-lg">
@@ -757,7 +781,7 @@ export default function App() {
     );
   }
 
-  if (!fbUser || !appUser) {
+  if (!isAuthenticated || !appUser) {
     return <LoginScreen />;
   }
 

@@ -76,12 +76,12 @@ set -a
 source .env
 set +a
 
-# 3. Neu chua cau hinh SQL_HOST, tu dong khoi tao PostgreSQL bang Docker (chon cong trong)
-if [ -z "${SQL_HOST:-}" ]; then
+# 3. Neu chua cau hinh SQL_HOST (hoac container trogiang-postgres truoc do bi dung/loi), tu dong khoi tao PostgreSQL bang Docker tren cong trong
+EXISTING_STATE="$(docker inspect -f '{{.State.Running}}' trogiang-postgres 2>/dev/null || true)"
+if [ -z "${SQL_HOST:-}" ] || { [ "${SQL_HOST:-}" = "127.0.0.1" ] && [ "${SQL_DB_NAME:-}" = "trogiang_ai" ] && [ "$EXISTING_STATE" = "false" ]; }; then
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    echo "[INFO] Chua cau hinh SQL_HOST trong .env. Dang kiem tra PostgreSQL Docker..."
+    echo "[INFO] Dang kiem tra PostgreSQL Docker cho TrogiangAI..."
 
-    EXISTING_STATE="$(docker inspect -f '{{.State.Running}}' trogiang-postgres 2>/dev/null || true)"
     if [ "$EXISTING_STATE" = "true" ]; then
       MAPPED_PORT="$(docker port trogiang-postgres 5432/tcp 2>/dev/null | head -n1 | awk -F: '{print $NF}')"
       SQL_PORT="${MAPPED_PORT:-5432}"
@@ -137,28 +137,30 @@ if [ -z "${GEMINI_API_KEY:-}" ] || [ "${GEMINI_API_KEY:-}" = "MY_GEMINI_API_KEY"
   echo "[CANH BAO] GEMINI_API_KEY chua duoc dien trong .env (Chat AI va TTS se chua hoat dong cho den khi dien key)."
 fi
 
-# 4. Cai dat dependencies neu chua co node_modules
-if [ ! -d "node_modules" ]; then
+# 4. Cai dat dependencies neu chua co hoac package.json moi hon node_modules
+if [ ! -d "node_modules/.bin" ] || [ ! -d "node_modules/react-is" ] || [ "package.json" -nt "node_modules" ]; then
   echo "[INFO] Dang cai dat thu vien ($PKG_RUNNER install)..."
   if [ "$PKG_RUNNER" = "bun" ]; then
     bun install
   else
-    npm install
+    npm install --legacy-peer-deps
   fi
+  rm -rf node_modules/.vite
 fi
 
-# 5. Cho PostgreSQL san sang va dong bo schema Drizzle
-echo "[INFO] Dang kiem tra ket noi PostgreSQL (${SQL_HOST}:${SQL_PORT})..."
+# 5. Cho PostgreSQL san sang thuc su (da xong initdb va chap nhan truy van SQL)
+echo "[INFO] Dang cho PostgreSQL (${SQL_HOST}:${SQL_PORT}) chap nhan ket noi SQL..."
 DB_READY=0
-for _ in $(seq 1 25); do
-  if (echo >/dev/tcp/"$SQL_HOST"/"$SQL_PORT") >/dev/null 2>&1; then
+for _ in $(seq 1 30); do
+  if node -e "import('pg').then(async ({default:{Pool}})=>{const p=new Pool({host:process.env.SQL_HOST,port:Number(process.env.SQL_PORT||5432),user:process.env.SQL_ADMIN_USER,password:process.env.SQL_ADMIN_PASSWORD,database:process.env.SQL_DB_NAME});await p.query('SELECT 1');await p.end();}).catch(()=>process.exit(1))" >/dev/null 2>&1; then
     DB_READY=1
     break
   fi
   sleep 1
 done
 if [ "$DB_READY" -ne 1 ]; then
-  echo "[LOI] Khong ket noi duoc toi PostgreSQL tai ${SQL_HOST}:${SQL_PORT}."
+  echo "[LOI] Khong ket noi SQL duoc toi PostgreSQL tai ${SQL_HOST}:${SQL_PORT} (user: ${SQL_ADMIN_USER}, db: ${SQL_DB_NAME})."
+  node -e "import('pg').then(async ({default:{Pool}})=>{const p=new Pool({host:process.env.SQL_HOST,port:Number(process.env.SQL_PORT||5432),user:process.env.SQL_ADMIN_USER,password:process.env.SQL_ADMIN_PASSWORD,database:process.env.SQL_DB_NAME});await p.query('SELECT 1');await p.end();})" || true
   exit 1
 fi
 

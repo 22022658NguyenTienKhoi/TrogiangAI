@@ -13,9 +13,11 @@ import {
   Menu,
   MessageSquareWarning,
   MonitorCheck,
+  Plus,
   Repeat,
   ShieldCheck,
   Table2,
+  Trash2,
   UserCog,
   Users,
   X,
@@ -69,19 +71,37 @@ export function Sidebar({
   const [pendingRole, setPendingRole] = useState<UserRole>(user.activeRole);
   const [switchingRole, setSwitchingRole] = useState(false);
 
-  // Profile modal state
+  // Profile & change password modal state
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [profileName, setProfileName] = useState(user.fullName);
   const [profileCode, setProfileCode] = useState(user.studentCode ?? '');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
 
   // Admin user management modal state
   const [usersModalOpen, setUsersModalOpen] = useState(false);
   const [usersList, setUsersList] = useState<AppUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
+  const [createUserOpen, setCreateUserOpen] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserCode, setNewUserCode] = useState('');
+  const [newUserRole, setNewUserRole] = useState<UserRole>('instructor');
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [userMgmtError, setUserMgmtError] = useState<string | null>(null);
 
+  const effectiveBaseRole: UserRole = user.baseRole ?? user.activeRole;
+  const isBaseAdmin = effectiveBaseRole === 'admin';
+  const allowedSwitchRoles: UserRole[] = isBaseAdmin
+    ? ['admin', 'instructor', 'student']
+    : effectiveBaseRole === 'instructor'
+      ? ['instructor', 'student']
+      : ['student'];
   const isInstructor = user.activeRole === 'instructor' || user.activeRole === 'admin';
   const initialLetter = (user.fullName || user.email || 'U').trim().charAt(0).toUpperCase();
 
@@ -111,8 +131,13 @@ export function Sidebar({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileError(null);
+    setProfileSuccess(null);
     if (!profileName.trim()) {
       setProfileError('Vui lòng nhập họ và tên.');
+      return;
+    }
+    if (newPassword && newPassword.length < 6) {
+      setProfileError('Mật khẩu mới phải có ít nhất 6 ký tự.');
       return;
     }
     setSavingProfile(true);
@@ -121,7 +146,23 @@ export function Sidebar({
         fullName: profileName.trim(),
         studentCode: profileCode.trim() || null,
       });
-      setProfileModalOpen(false);
+      if (newPassword) {
+        const res = await authFetch('/api/auth/change-password', {
+          method: 'POST',
+          body: JSON.stringify({ currentPassword, newPassword }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Không thể đổi mật khẩu.');
+        }
+        setCurrentPassword('');
+        setNewPassword('');
+      }
+      setProfileSuccess('Đã cập nhật hồ sơ thành công.');
+      setTimeout(() => {
+        setProfileSuccess(null);
+        setProfileModalOpen(false);
+      }, 900);
     } catch (err: unknown) {
       setProfileError(err instanceof Error ? err.message : 'Không thể cập nhật hồ sơ.');
     } finally {
@@ -131,6 +172,8 @@ export function Sidebar({
 
   const openUsersModal = async () => {
     setUsersModalOpen(true);
+    setUserMgmtError(null);
+    setCreateUserOpen(false);
     setLoadingUsers(true);
     try {
       const res = await authFetch('/api/users');
@@ -143,17 +186,77 @@ export function Sidebar({
     }
   };
 
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUserMgmtError(null);
+    if (!newUserName.trim() || !newUserEmail.trim() || newUserPassword.length < 6) {
+      setUserMgmtError('Vui lòng nhập họ tên, email và mật khẩu tối thiểu 6 ký tự.');
+      return;
+    }
+    setCreatingUser(true);
+    try {
+      const res = await authFetch('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: newUserName.trim(),
+          email: newUserEmail.trim(),
+          password: newUserPassword,
+          role: newUserRole,
+          studentCode: newUserCode.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể tạo tài khoản.');
+      }
+      setUsersList((prev) => [...prev, data.user]);
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserPassword('');
+      setNewUserCode('');
+      setNewUserRole('instructor');
+      setCreateUserOpen(false);
+    } catch (err: unknown) {
+      setUserMgmtError(err instanceof Error ? err.message : 'Không thể tạo tài khoản.');
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
   const handleChangeUserRole = async (targetUserId: number, role: UserRole) => {
     setUpdatingUserId(targetUserId);
+    setUserMgmtError(null);
     try {
       const res = await authFetch(`/api/users/${targetUserId}/role`, {
         method: 'PATCH',
         body: JSON.stringify({ role }),
       });
       const data = await res.json();
-      if (res.ok && data.user) {
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể cập nhật vai trò.');
+      }
+      if (data.user) {
         setUsersList((prev) => prev.map((u) => (u.id === targetUserId ? data.user : u)));
       }
+    } catch (err: unknown) {
+      setUserMgmtError(err instanceof Error ? err.message : 'Lỗi phân quyền.');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const handleDeleteUser = async (targetUser: AppUser) => {
+    setUpdatingUserId(targetUser.id);
+    setUserMgmtError(null);
+    try {
+      const res = await authFetch(`/api/users/${targetUser.id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể xóa tài khoản.');
+      }
+      setUsersList((prev) => prev.filter((u) => u.id !== targetUser.id));
+    } catch (err: unknown) {
+      setUserMgmtError(err instanceof Error ? err.message : 'Lỗi xóa tài khoản.');
     } finally {
       setUpdatingUserId(null);
     }
@@ -385,7 +488,10 @@ export function Sidebar({
                   setAccountMenuOpen(false);
                   setProfileName(user.fullName);
                   setProfileCode(user.studentCode ?? '');
+                  setCurrentPassword('');
+                  setNewPassword('');
                   setProfileError(null);
+                  setProfileSuccess(null);
                   setProfileModalOpen(true);
                 }}
                 className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
@@ -393,7 +499,7 @@ export function Sidebar({
                 <UserCog className="h-4 w-4 text-slate-500" />
                 <span>Hồ sơ cá nhân</span>
               </button>
-              {user.activeRole === 'admin' && (
+              {(isBaseAdmin || user.activeRole === 'admin') && (
                 <button
                   type="button"
                   onClick={() => {
@@ -406,18 +512,20 @@ export function Sidebar({
                   <span>Quản lý người dùng</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setAccountMenuOpen(false);
-                  setPendingRole(user.activeRole);
-                  setRoleModalOpen(true);
-                }}
-                className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
-              >
-                <Repeat className="h-4 w-4 text-slate-500" />
-                <span>Chuyển vai trò</span>
-              </button>
+              {allowedSwitchRoles.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setPendingRole(user.activeRole);
+                    setRoleModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                >
+                  <Repeat className="h-4 w-4 text-slate-500" />
+                  <span>Chuyển vai trò</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -477,7 +585,7 @@ export function Sidebar({
             </p>
 
             <div className="mt-5 space-y-2.5">
-              {(['instructor', 'student', 'admin'] as UserRole[]).map((role) => (
+              {allowedSwitchRoles.map((role) => (
                 <label
                   key={role}
                   className={`flex cursor-pointer items-center justify-between rounded-xl border px-4 py-3 transition-colors ${
@@ -554,6 +662,11 @@ export function Sidebar({
                   {profileError}
                 </div>
               )}
+              {profileSuccess && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                  {profileSuccess}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Email</label>
                 <input
@@ -587,6 +700,29 @@ export function Sidebar({
                   className="h-10 w-full rounded-lg border border-slate-300 px-3.5 font-mono text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
                 />
               </div>
+
+              <div className="border-t border-slate-100 pt-3">
+                <div className="mb-2 text-xs font-bold text-slate-700">
+                  Đổi mật khẩu (để trống nếu không đổi)
+                </div>
+                <div className="space-y-2.5">
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Mật khẩu hiện tại"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Mật khẩu mới (tối thiểu 6 ký tự)"
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="mt-6 flex justify-end gap-2.5">
@@ -612,24 +748,112 @@ export function Sidebar({
       {/* Admin User Management Modal */}
       {usersModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
-          <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
               <div className="flex items-center gap-2.5">
                 <ShieldCheck className="h-5 w-5 text-blue-600" />
                 <h3 className="text-base font-bold text-slate-900">
                   Quản lý tài khoản & Phân quyền
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setUsersModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                aria-label="Đóng"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserMgmtError(null);
+                    setCreateUserOpen((p) => !p);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Tạo tài khoản</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUsersModalOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  aria-label="Đóng"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
+
+            {createUserOpen && (
+              <form
+                onSubmit={handleCreateUser}
+                className="border-b border-blue-100 bg-blue-50/50 px-6 py-4"
+              >
+                <div className="mb-3 text-xs font-bold text-blue-900">Tạo tài khoản mới</div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
+                  <input
+                    type="text"
+                    required
+                    value={newUserName}
+                    onChange={(e) => setNewUserName(e.target.value)}
+                    placeholder="Họ và tên *"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={newUserEmail}
+                    onChange={(e) => setNewUserEmail(e.target.value)}
+                    placeholder="Email *"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    placeholder="Mật khẩu (>=6 ký tự) *"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900"
+                  />
+                  <input
+                    type="text"
+                    value={newUserCode}
+                    onChange={(e) => setNewUserCode(e.target.value)}
+                    placeholder="Mã số (tùy chọn)"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900"
+                  />
+                  <select
+                    value={newUserRole}
+                    onChange={(e) => setNewUserRole(e.target.value as UserRole)}
+                    aria-label="Vai trò tài khoản mới"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800"
+                  >
+                    <option value="student">Sinh viên</option>
+                    <option value="instructor">Giảng viên</option>
+                    <option value="admin">Quản trị viên</option>
+                  </select>
+                </div>
+                <div className="mt-3 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCreateUserOpen(false)}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={creatingUser}
+                    className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {creatingUser ? 'Đang tạo...' : 'Lưu tài khoản'}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="flex-1 overflow-y-auto p-6">
+              {userMgmtError && (
+                <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                  {userMgmtError}
+                </div>
+              )}
               {loadingUsers ? (
                 <div className="py-12 text-center text-sm text-slate-500">
                   Đang tải danh sách người dùng...
@@ -645,7 +869,8 @@ export function Sidebar({
                       <th className="px-3 py-2.5">Họ tên</th>
                       <th className="px-3 py-2.5">Email</th>
                       <th className="px-3 py-2.5">Mã số</th>
-                      <th className="px-3 py-2.5 text-right">Vai trò</th>
+                      <th className="px-3 py-2.5 text-right">Phân quyền</th>
+                      <th className="w-12 px-3 py-2.5 text-right">Xóa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -659,7 +884,7 @@ export function Sidebar({
                         <td className="px-3 py-2.5 text-right">
                           <select
                             disabled={updatingUserId === u.id}
-                            value={u.activeRole}
+                            value={u.baseRole ?? u.activeRole}
                             onChange={(e) =>
                               void handleChangeUserRole(u.id, e.target.value as UserRole)
                             }
@@ -670,6 +895,22 @@ export function Sidebar({
                             <option value="instructor">Giảng viên</option>
                             <option value="admin">Quản trị viên</option>
                           </select>
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <button
+                            type="button"
+                            disabled={updatingUserId === u.id || u.id === user.id}
+                            onClick={() => void handleDeleteUser(u)}
+                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                            title={
+                              u.id === user.id
+                                ? 'Không thể tự xóa tài khoản đang dùng'
+                                : 'Xóa tài khoản'
+                            }
+                            aria-label={`Xóa tài khoản ${u.fullName}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </td>
                       </tr>
                     ))}

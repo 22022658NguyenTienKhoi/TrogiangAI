@@ -18,10 +18,17 @@ import {
   users,
 } from './schema.ts';
 
+export function sanitizeUser<T extends { passwordHash?: string | null }>(
+  user: T,
+): Omit<T, 'passwordHash'> {
+  const { passwordHash: _ignored, ...rest } = user;
+  return rest;
+}
+
 export async function getOrCreateUser(uid: string, email: string, fullName?: string, avatarUrl?: string) {
   try {
-    const safeEmail = email || `${uid}@trogiang.local`;
-    const safeName = fullName?.trim() || safeEmail.split('@')[0] || 'Giảng viên';
+    const safeEmail = (email || `${uid}@trogiang.local`).trim().toLowerCase();
+    const safeName = fullName?.trim() || safeEmail.split('@')[0] || 'Người dùng';
 
     // First check by uid
     const byUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
@@ -35,10 +42,10 @@ export async function getOrCreateUser(uid: string, email: string, fullName?: str
         })
         .where(eq(users.id, byUid[0].id))
         .returning();
-      return updated[0];
+      return sanitizeUser(updated[0]);
     }
 
-    // Check if seeded user shares the same email
+    // Check if user shares the same email
     const byEmail = await db.select().from(users).where(eq(users.email, safeEmail)).limit(1);
     if (byEmail[0]) {
       const updated = await db
@@ -50,7 +57,7 @@ export async function getOrCreateUser(uid: string, email: string, fullName?: str
         })
         .where(eq(users.id, byEmail[0].id))
         .returning();
-      return updated[0];
+      return sanitizeUser(updated[0]);
     }
 
     const result = await db
@@ -60,28 +67,35 @@ export async function getOrCreateUser(uid: string, email: string, fullName?: str
         email: safeEmail,
         fullName: safeName,
         avatarUrl: avatarUrl ?? null,
-        activeRole: 'instructor',
+        baseRole: 'student',
+        activeRole: 'student',
       })
       .onConflictDoUpdate({
         target: users.uid,
         set: { email: safeEmail, fullName: safeName },
       })
       .returning();
-    return result[0];
+    return sanitizeUser(result[0]);
   } catch (error) {
     console.error('Database user upsert failed:', error);
     throw new Error('Không thể đồng bộ thông tin tài khoản.', { cause: error });
   }
 }
 
-export async function switchUserRole(userId: number, role: 'admin' | 'instructor' | 'student') {
+export async function switchUserRole(
+  userId: number,
+  role: 'admin' | 'instructor' | 'student',
+  updateBaseRole = false,
+) {
   try {
+    const patch: { activeRole: string; baseRole?: string } = { activeRole: role };
+    if (updateBaseRole) patch.baseRole = role;
     const result = await db
       .update(users)
-      .set({ activeRole: role })
+      .set(patch)
       .where(eq(users.id, userId))
       .returning();
-    return result[0];
+    return result[0] ? sanitizeUser(result[0]) : undefined;
   } catch (error) {
     console.error('Failed to switch role:', error);
     throw new Error('Không thể chuyển vai trò lúc này.', { cause: error });

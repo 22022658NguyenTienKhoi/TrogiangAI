@@ -44,6 +44,7 @@ import {
   listItemQuestions,
   markSlideCompleted,
   removeClassStudent,
+  sanitizeUser,
   switchUserRole,
   syncClassStudentsToCourseGrades,
   syncStudentCourseGrades,
@@ -52,6 +53,7 @@ import {
   updateGradeRecordsBatch,
 } from './src/db/queries.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { hashPassword, signLocalToken, verifyPassword } from './src/lib/local-auth.ts';
 import { ai, audioAi } from './src/lib/gemini.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -75,6 +77,52 @@ async function ensureSchemaReady() {
       await db.execute(
         sql`ALTER TABLE materials ADD COLUMN IF NOT EXISTS mime_type text;`,
       );
+      await db.execute(
+        sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text;`,
+      );
+      await db.execute(
+        sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS base_role text NOT NULL DEFAULT 'student';`,
+      );
+
+      const existingAdmins = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.baseRole, 'admin'))
+        .limit(1);
+
+      if (existingAdmins.length === 0) {
+        const adminEmail = (process.env.ADMIN_EMAIL || 'admin@trogiang.local')
+          .trim()
+          .toLowerCase();
+        const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@123456';
+        const passwordHash = hashPassword(adminPassword);
+
+        const [existingByEmail] = await db
+          .select()
+          .from(users)
+          .where(eq(users.email, adminEmail))
+          .limit(1);
+
+        if (existingByEmail) {
+          await db
+            .update(users)
+            .set({
+              baseRole: 'admin',
+              activeRole: 'admin',
+              passwordHash: existingByEmail.passwordHash ?? passwordHash,
+            })
+            .where(eq(users.id, existingByEmail.id));
+        } else {
+          await db.insert(users).values({
+            uid: `local_admin_${crypto.randomUUID()}`,
+            email: adminEmail,
+            fullName: 'Quản trị viên',
+            passwordHash,
+            baseRole: 'admin',
+            activeRole: 'admin',
+          });
+        }
+      }
     })().catch((err) => {
       schemaReadyPromise = null;
       console.error('ensureSchemaReady error:', err);
@@ -138,8 +186,121 @@ function isInstructorOrAdmin(role: string): boolean {
 }
 
 // ==========================================
-// AUTH & PROFILE
+// AUTH & PROFILE (LOCAL + FIREBASE + RBAC)
 // ==========================================
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    await ensureSchemaReady();
+    const { fullName, email, password } = req.body as {
+      fullName?: string;
+      email?: string;
+      password?: string;
+    };
+
+    const trimmedName = (fullName ?? '').trim();
+    const normalizedEmail = (email ?? '').trim().toLowerCase();
+    const rawPass = password ?? '';
+
+    if (!trimmedName || !normalizedEmail || rawPass.length < 6) {
+      res.status(400).json({
+        error: 'Vui lòng nhập họ tên, email hợp lệ và mật khẩu tối thiểu 6 ký tự.',
+      });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+
+    if (existing && existing.passwordHash) {
+      res.status(409).json({
+        error: 'Email này đã được đăng ký. Vui lòng chuyển sang Đăng nhập.',
+      });
+      return;
+    }
+
+    const passwordHash = hashPassword(rawPass);
+    let savedUser: typeof users.$inferSelect;
+
+    if (existing) {
+      const [updated] = await db
+        .update(users)
+        .set({
+          fullName: trimmedName,
+          passwordHash,
+        })
+        .where(eq(users.id, existing.id))
+        .returning();
+      savedUser = updated;
+    } else {
+      const [created] = await db
+        .insert(users)
+        .values({
+          uid: `local_${crypto.randomUUID()}`,
+          email: normalizedEmail,
+          fullName: trimmedName,
+          passwordHash,
+          baseRole: 'student',
+          activeRole: 'student',
+        })
+        .returning();
+      savedUser = created;
+    }
+
+    const token = signLocalToken({
+      uid: savedUser.uid,
+      email: savedUser.email,
+      name: savedUser.fullName,
+    });
+
+    res.status(201).json({ token, user: sanitizeUser(savedUser) });
+  } catch (error) {
+    console.error('POST /api/auth/register failed:', error);
+    res.status(500).json({ error: 'Không thể đăng ký tài khoản.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    await ensureSchemaReady();
+    const { email, password } = req.body as {
+      email?: string;
+      password?: string;
+    };
+
+    const normalizedEmail = (email ?? '').trim().toLowerCase();
+    const rawPass = password ?? '';
+    if (!normalizedEmail || !rawPass) {
+      res.status(400).json({ error: 'Vui lòng nhập đầy đủ email và mật khẩu.' });
+      return;
+    }
+
+    const [userRow] = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+
+    if (!userRow || !userRow.passwordHash || !verifyPassword(rawPass, userRow.passwordHash)) {
+      res.status(401).json({ error: 'Email hoặc mật khẩu không chính xác.' });
+      return;
+    }
+
+    const token = signLocalToken({
+      uid: userRow.uid,
+      email: userRow.email,
+      name: userRow.fullName,
+    });
+
+    res.json({ token, user: sanitizeUser(userRow) });
+  } catch (error) {
+    console.error('POST /api/auth/login failed:', error);
+    res.status(500).json({ error: 'Không thể đăng nhập lúc này.' });
+  }
+});
+
 app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await resolveCurrentUser(req);
@@ -171,32 +332,125 @@ app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(users.id, user.id))
       .returning();
 
-    res.json({ user: updated });
+    res.json({ user: sanitizeUser(updated) });
   } catch (error) {
     console.error('PATCH /api/me failed:', error);
     res.status(500).json({ error: 'Không thể cập nhật hồ sơ.' });
   }
 });
 
+app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const current = await resolveCurrentUser(req);
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+    };
+    if (!newPassword || newPassword.length < 6) {
+      res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+      return;
+    }
+
+    const [userRow] = await db.select().from(users).where(eq(users.id, current.id)).limit(1);
+    if (!userRow) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+      return;
+    }
+    if (userRow.passwordHash) {
+      if (!currentPassword || !verifyPassword(currentPassword, userRow.passwordHash)) {
+        res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
+        return;
+      }
+    }
+
+    await db
+      .update(users)
+      .set({ passwordHash: hashPassword(newPassword) })
+      .where(eq(users.id, userRow.id));
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('POST /api/auth/change-password failed:', error);
+    res.status(500).json({ error: 'Không thể đổi mật khẩu.' });
+  }
+});
+
 app.get('/api/users', requireAuth, async (req: AuthRequest, res) => {
   try {
     const current = await resolveCurrentUser(req);
-    if (current.activeRole !== 'admin') {
+    if (current.activeRole !== 'admin' && current.baseRole !== 'admin') {
       res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền quản lý người dùng.' });
       return;
     }
     const allUsers = await db.select().from(users).orderBy(asc(users.id));
-    res.json({ users: allUsers });
+    res.json({ users: allUsers.map(sanitizeUser) });
   } catch (error) {
     console.error('GET /api/users failed:', error);
     res.status(500).json({ error: 'Không thể tải danh sách người dùng.' });
   }
 });
 
+app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const current = await resolveCurrentUser(req);
+    if (current.activeRole !== 'admin' && current.baseRole !== 'admin') {
+      res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền tạo tài khoản.' });
+      return;
+    }
+    const { fullName, email, password, role, studentCode } = req.body as {
+      fullName?: string;
+      email?: string;
+      password?: string;
+      role?: string;
+      studentCode?: string | null;
+    };
+    const trimmedName = (fullName ?? '').trim();
+    const normalizedEmail = (email ?? '').trim().toLowerCase();
+    const rawPass = password ?? '';
+    const targetRole =
+      role === 'admin' || role === 'instructor' || role === 'student' ? role : 'student';
+
+    if (!trimmedName || !normalizedEmail || rawPass.length < 6) {
+      res.status(400).json({
+        error: 'Vui lòng nhập đầy đủ họ tên, email và mật khẩu tối thiểu 6 ký tự.',
+      });
+      return;
+    }
+
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+    if (existing) {
+      res.status(409).json({ error: 'Email tài khoản đã tồn tại.' });
+      return;
+    }
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: `local_${crypto.randomUUID()}`,
+        email: normalizedEmail,
+        fullName: trimmedName,
+        studentCode: studentCode?.trim() ? studentCode.trim().toUpperCase() : null,
+        passwordHash: hashPassword(rawPass),
+        baseRole: targetRole,
+        activeRole: targetRole,
+      })
+      .returning();
+
+    res.status(201).json({ user: sanitizeUser(created) });
+  } catch (error) {
+    console.error('POST /api/users failed:', error);
+    res.status(500).json({ error: 'Không thể tạo tài khoản mới.' });
+  }
+});
+
 app.patch('/api/users/:userId/role', requireAuth, async (req: AuthRequest, res) => {
   try {
     const current = await resolveCurrentUser(req);
-    if (current.activeRole !== 'admin') {
+    if (current.activeRole !== 'admin' && current.baseRole !== 'admin') {
       res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền phân quyền người dùng.' });
       return;
     }
@@ -206,7 +460,7 @@ app.patch('/api/users/:userId/role', requireAuth, async (req: AuthRequest, res) 
       res.status(400).json({ error: 'Vai trò không hợp lệ.' });
       return;
     }
-    const updated = await switchUserRole(userId, role);
+    const updated = await switchUserRole(userId, role, true);
     if (!updated) {
       res.status(404).json({ error: 'Không tìm thấy người dùng.' });
       return;
@@ -218,6 +472,33 @@ app.patch('/api/users/:userId/role', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
+app.delete('/api/users/:userId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const current = await resolveCurrentUser(req);
+    if (current.activeRole !== 'admin' && current.baseRole !== 'admin') {
+      res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền xóa tài khoản.' });
+      return;
+    }
+    const userId = Number(req.params.userId);
+    if (userId === current.id) {
+      res.status(400).json({ error: 'Không thể tự xóa tài khoản đang đăng nhập.' });
+      return;
+    }
+    const deleted = await db
+      .delete(users)
+      .where(eq(users.id, userId))
+      .returning({ id: users.id });
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Không tìm thấy người dùng.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('DELETE /api/users/:userId failed:', error);
+    res.status(500).json({ error: 'Không thể xóa người dùng.' });
+  }
+});
+
 app.post('/api/auth/switch-role', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = await resolveCurrentUser(req);
@@ -226,7 +507,16 @@ app.post('/api/auth/switch-role', requireAuth, async (req: AuthRequest, res) => 
       res.status(400).json({ error: 'Vai trò không hợp lệ.' });
       return;
     }
-    const updated = await switchUserRole(user.id, role);
+    const baseRole = user.baseRole ?? user.activeRole;
+    if (baseRole === 'student' && role !== 'student') {
+      res.status(403).json({ error: 'Tài khoản Sinh viên không có quyền chuyển vai trò.' });
+      return;
+    }
+    if (baseRole === 'instructor' && role === 'admin') {
+      res.status(403).json({ error: 'Tài khoản Giảng viên không có quyền chuyển sang Quản trị viên.' });
+      return;
+    }
+    const updated = await switchUserRole(user.id, role, false);
     res.json({ user: updated });
   } catch (error) {
     console.error('POST /api/auth/switch-role failed:', error);
@@ -3039,6 +3329,7 @@ app.get('/api/courses/:courseId/analytics', requireAuth, async (req: AuthRequest
 // VITE DEV / STATIC SERVE
 // ==========================================
 async function startServer() {
+  await ensureSchemaReady();
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {

@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   ChevronLeft,
   ChevronRight,
@@ -19,6 +21,8 @@ import {
   X,
   CheckCircle2,
 } from 'lucide-react';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 import { authFetch } from '../lib/firebase.ts';
 import {
   type AssistantItemSummary,
@@ -133,6 +137,72 @@ export function LectureViewerModal({
   const [deletingSlideOpen, setDeletingSlideOpen] = useState(false);
   const [deletingSlideBusy, setDeletingSlideBusy] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
+  const [rebuildingSlides, setRebuildingSlides] = useState(false);
+
+  const pdfCacheRef = useRef<Map<string, Promise<pdfjsLib.PDFDocumentProxy>>>(new Map());
+  const imageCacheRef = useRef<Map<number, Promise<string>>>(new Map());
+
+  useEffect(() => {
+    const pdfCache = pdfCacheRef.current;
+    const imgCache = imageCacheRef.current;
+    return () => {
+      for (const p of pdfCache.values()) {
+        void p.then((doc) => doc.destroy()).catch(() => {});
+      }
+      pdfCache.clear();
+      for (const p of imgCache.values()) {
+        void p.then((url) => URL.revokeObjectURL(url)).catch(() => {});
+      }
+      imgCache.clear();
+    };
+  }, []);
+
+  const loadPdfDocument = useCallback(
+    (materialId: number, preferPdfPreview?: boolean) => {
+      const cacheKey = `${materialId}:${preferPdfPreview ? 'pdf' : 'raw'}`;
+      const existing = pdfCacheRef.current.get(cacheKey);
+      if (existing) return existing;
+
+      const promise = (async () => {
+        const res = await authFetch(
+          `/api/materials/${materialId}/file${preferPdfPreview ? '?preview=pdf' : ''}`,
+        );
+        if (!res.ok) {
+          throw new Error('Không thể tải tệp PDF slide từ máy chủ.');
+        }
+        const buffer = await res.arrayBuffer();
+        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+        return await loadingTask.promise;
+      })().catch((err) => {
+        pdfCacheRef.current.delete(cacheKey);
+        throw err;
+      });
+
+      pdfCacheRef.current.set(cacheKey, promise);
+      return promise;
+    },
+    [],
+  );
+
+  const loadImageSlideUrl = useCallback((materialId: number) => {
+    const existing = imageCacheRef.current.get(materialId);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      const res = await authFetch(`/api/materials/${materialId}/file`);
+      if (!res.ok) {
+        throw new Error('Không thể tải hình ảnh slide.');
+      }
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    })().catch((err) => {
+      imageCacheRef.current.delete(materialId);
+      throw err;
+    });
+
+    imageCacheRef.current.set(materialId, promise);
+    return promise;
+  }, []);
 
   const currentItem = items[currentIdx] ?? null;
   const isInstructor = userRole === 'instructor' || userRole === 'admin';
@@ -490,8 +560,18 @@ export function LectureViewerModal({
         .filter(Boolean)
         .map((line, i) => ({ num: String(i + 1), title: line }));
 
+      const existingMeta = editingSlide?.slidePayload;
+      const keepOriginalSlideMedia =
+        slideType === 'slide' &&
+        (existingMeta?.theme === 'pdf_page' || existingMeta?.theme === 'image_slide');
+
       const payload: SlidePayload = {
-        theme: slideType === 'video' ? 'video' : slideTheme,
+        theme:
+          slideType === 'video'
+            ? 'video'
+            : keepOriginalSlideMedia && slideTheme === existingMeta?.theme
+              ? existingMeta.theme
+              : slideTheme,
         kicker: slideKicker.trim() || undefined,
         headline: slideHeadline.trim() || slideTitle.trim(),
         subtitle: slideSubtitle.trim() || undefined,
@@ -503,6 +583,16 @@ export function LectureViewerModal({
         pageTag:
           editingSlide?.slidePayload.pageTag ||
           `${String(items.length + 1).padStart(2, '0')} / ${String(items.length + 1).padStart(2, '0')}`,
+        ...(keepOriginalSlideMedia && slideTheme === existingMeta?.theme
+          ? {
+              materialId: existingMeta?.materialId,
+              pdfPage: existingMeta?.pdfPage,
+              totalPages: existingMeta?.totalPages,
+              fileName: existingMeta?.fileName,
+              extractedText: existingMeta?.extractedText,
+              preferPdfPreview: existingMeta?.preferPdfPreview,
+            }
+          : {}),
       };
 
       if (editingSlide) {
@@ -560,6 +650,30 @@ export function LectureViewerModal({
       setSlideEditorError(err instanceof Error ? err.message : 'Lỗi lưu slide.');
     } finally {
       setSavingSlide(false);
+    }
+  };
+
+  const handleRebuildSlidesFromMaterial = async () => {
+    setRebuildingSlides(true);
+    try {
+      const res = await authFetch(`/api/assistants/${assistant.id}/rebuild-slides`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể nạp lại slide từ tệp.');
+      }
+      if (Array.isArray(data.items)) {
+        setItems(data.items);
+        setCurrentIdx(0);
+      }
+      setFeedbackToast('Đã trích xuất lại toàn bộ slide từ tệp gốc.');
+      setTimeout(() => setFeedbackToast(null), 2500);
+    } catch (err: unknown) {
+      setFeedbackToast(err instanceof Error ? err.message : 'Không thể nạp lại slide.');
+      setTimeout(() => setFeedbackToast(null), 3000);
+    } finally {
+      setRebuildingSlides(false);
     }
   };
 
@@ -686,6 +800,18 @@ export function LectureViewerModal({
             <div className="flex items-center gap-2">
               {isInstructor && (
                 <>
+                  {assistant.materialId && (
+                    <button
+                      type="button"
+                      disabled={rebuildingSlides}
+                      onClick={() => void handleRebuildSlidesFromMaterial()}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-60"
+                      title="Trích xuất lại các trang slide từ tệp học liệu gốc"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${rebuildingSlides ? 'animate-spin' : ''}`} />
+                      <span className="hidden sm:inline">Nạp lại từ file</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={openCreateSlideModal}
@@ -795,7 +921,12 @@ export function LectureViewerModal({
                   </div>
                 </div>
               ) : (
-                <SlideCanvas slide={currentItem} assistantTitle={assistant.title} />
+                <SlideCanvas
+                  slide={currentItem}
+                  assistantTitle={assistant.title}
+                  loadPdfDocument={loadPdfDocument}
+                  loadImageSlideUrl={loadImageSlideUrl}
+                />
               )}
             </div>
 
@@ -1399,6 +1530,12 @@ export function LectureViewerModal({
                     <option value="cover">Trang bìa</option>
                     <option value="callout">Điểm nhấn (Callout)</option>
                     <option value="code">Minh họa Code</option>
+                    {editingSlide?.slidePayload.theme === 'pdf_page' && (
+                      <option value="pdf_page">Trang slide PDF gốc</option>
+                    )}
+                    {editingSlide?.slidePayload.theme === 'image_slide' && (
+                      <option value="image_slide">Hình ảnh slide gốc</option>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -1562,16 +1699,182 @@ export function LectureViewerModal({
 }
 
 /* =========================================================
+ * Real PDF Page & Image Slide Renderers
+ * ========================================================= */
+function PdfSlideCanvas({
+  materialId,
+  pageNumber,
+  preferPdfPreview,
+  pageTag,
+  loadPdfDocument,
+}: {
+  materialId: number;
+  pageNumber: number;
+  preferPdfPreview?: boolean;
+  pageTag?: string;
+  loadPdfDocument: (materialId: number, preferPdfPreview?: boolean) => Promise<pdfjsLib.PDFDocumentProxy>;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [rendering, setRendering] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let activeRenderTask: { cancel: () => void; promise: Promise<void> } | null = null;
+
+    const renderPage = async () => {
+      setRendering(true);
+      setError(null);
+      try {
+        const pdfDoc = await loadPdfDocument(materialId, preferPdfPreview);
+        if (cancelled) return;
+        const safePageNum = Math.min(Math.max(1, pageNumber), pdfDoc.numPages);
+        const page = await pdfDoc.getPage(safePageNum);
+        if (cancelled) return;
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const targetWidth = 1040 * dpr;
+        const scale = Math.max(1.2, Math.min(3.5, targetWidth / Math.max(1, baseViewport.width)));
+        const viewport = page.getViewport({ scale });
+
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+
+        const task = page.render({ canvasContext: ctx, viewport });
+        activeRenderTask = task;
+        await task.promise;
+      } catch (err: unknown) {
+        if (cancelled) return;
+        if (err instanceof Error && err.name === 'RenderingCancelledException') return;
+        setError(err instanceof Error ? err.message : 'Không thể hiển thị trang slide PDF.');
+      } finally {
+        if (!cancelled) setRendering(false);
+      }
+    };
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+      activeRenderTask?.cancel();
+    };
+  }, [materialId, pageNumber, preferPdfPreview, loadPdfDocument]);
+
+  return (
+    <div className="relative flex w-full max-w-4xl items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+      {error ? (
+        <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 p-8 text-center">
+          <p className="text-sm font-medium text-red-600">{error}</p>
+          <p className="text-xs text-slate-500">
+            Hãy nhấn &ldquo;Nạp lại từ file&rdquo; hoặc kiểm tra lại tệp học liệu gốc.
+          </p>
+        </div>
+      ) : (
+        <canvas
+          ref={canvasRef}
+          className="block max-h-[70vh] w-full object-contain bg-white"
+        />
+      )}
+      {rendering && !error && (
+        <div className="absolute inset-0 flex items-center justify-center bg-white/80 backdrop-blur-[1px]">
+          <div className="flex items-center gap-2 rounded-full bg-slate-900/80 px-4 py-2 text-xs font-medium text-white shadow">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>Đang hiển thị slide {pageTag || pageNumber}...</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ImageSlideCanvas({
+  materialId,
+  title,
+  loadImageSlideUrl,
+}: {
+  materialId: number;
+  title: string;
+  loadImageSlideUrl: (materialId: number) => Promise<string>;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setError(null);
+    void loadImageSlideUrl(materialId)
+      .then((url) => {
+        if (active) setSrc(url);
+      })
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : 'Không thể tải hình ảnh slide.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [materialId, loadImageSlideUrl]);
+
+  return (
+    <div className="relative flex w-full max-w-4xl items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+      {error ? (
+        <div className="flex aspect-video w-full items-center justify-center p-8 text-sm text-red-600">
+          {error}
+        </div>
+      ) : src ? (
+        <img src={src} alt={title} className="max-h-[70vh] w-full object-contain bg-slate-950" />
+      ) : (
+        <div className="flex aspect-video w-full items-center justify-center gap-2 text-sm text-slate-500">
+          <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+          <span>Đang tải hình ảnh slide...</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* =========================================================
  * 16:9 Slide Renderer
  * ========================================================= */
 function SlideCanvas({
   slide,
   assistantTitle,
+  loadPdfDocument,
+  loadImageSlideUrl,
 }: {
   slide: LectureSlideItem;
   assistantTitle: string;
+  loadPdfDocument: (materialId: number, preferPdfPreview?: boolean) => Promise<pdfjsLib.PDFDocumentProxy>;
+  loadImageSlideUrl: (materialId: number) => Promise<string>;
 }) {
   const p = slide.slidePayload;
+
+  if (p.theme === 'pdf_page' && p.materialId && p.pdfPage) {
+    return (
+      <PdfSlideCanvas
+        materialId={p.materialId}
+        pageNumber={p.pdfPage}
+        preferPdfPreview={p.preferPdfPreview}
+        pageTag={p.pageTag}
+        loadPdfDocument={loadPdfDocument}
+      />
+    );
+  }
+
+  if (p.theme === 'image_slide' && p.materialId) {
+    return (
+      <ImageSlideCanvas
+        materialId={p.materialId}
+        title={p.headline || slide.title}
+        loadImageSlideUrl={loadImageSlideUrl}
+      />
+    );
+  }
 
   if (p.theme === 'cover') {
     return (

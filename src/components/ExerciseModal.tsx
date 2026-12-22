@@ -5,7 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Edit3,
+  FileSpreadsheet,
   Info,
   Loader2,
   Pencil,
@@ -14,12 +16,20 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Trash2,
+  Upload,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
+import {
+  buildQuizTemplateCsv,
+  buildQuizTemplateJson,
+  parseQuizImportContent,
+  type ParsedQuizDraft,
+} from '../lib/quiz-import.ts';
 import {
   type AssistantItemSummary,
   type ClassItem,
@@ -131,6 +141,29 @@ export function ExerciseModal({
   const [qError, setQError] = useState<string | null>(null);
   const [deletingQ, setDeletingQ] = useState<QuizQuestion | null>(null);
   const [deletingQBusy, setDeletingQBusy] = useState(false);
+  const [bankNotice, setBankNotice] = useState<string | null>(null);
+
+  // AI Question Generator Modal (from lecture slides/materials)
+  const [aiGenOpen, setAiGenOpen] = useState(false);
+  const [aiGenCount, setAiGenCount] = useState(5);
+  const [aiGenDifficulty, setAiGenDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [aiGenSlideId, setAiGenSlideId] = useState('');
+  const [aiGenSetTitle, setAiGenSetTitle] = useState(`Bộ đề AI - ${assistant.title}`);
+  const [aiGenFocus, setAiGenFocus] = useState('');
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiGenError, setAiGenError] = useState<string | null>(null);
+  const [aiDrafts, setAiDrafts] = useState<Array<ParsedQuizDraft & { selected: boolean }>>([]);
+
+  // Import Questions from File Modal (CSV/JSON with template guide)
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFileName, setImportFileName] = useState('');
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [importDrafts, setImportDrafts] = useState<Array<ParsedQuizDraft & { selected: boolean }>>(
+    [],
+  );
+  const [importing, setImporting] = useState(false);
+  const [importServerError, setImportServerError] = useState<string | null>(null);
 
   // Fetch lobby attempts
   const loadLobby = async () => {
@@ -485,6 +518,134 @@ export function ExerciseModal({
       }
     } finally {
       setDeletingQBusy(false);
+    }
+  };
+
+  const openAiGenModal = () => {
+    setAiGenError(null);
+    setAiDrafts([]);
+    setAiGenSetTitle(`Bộ đề AI - ${assistant.title}`);
+    setAiGenSlideId('');
+    setAiGenFocus('');
+    setAiGenOpen(true);
+  };
+
+  const handleGenerateAiQuestions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAiGenError(null);
+    setAiGenerating(true);
+    try {
+      const res = await authFetch(
+        `/api/assistants/${assistant.id}/questions/generate-from-material`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            count: aiGenCount,
+            difficulty: aiGenDifficulty,
+            questionSetTitle: aiGenSetTitle.trim() || `Bộ đề AI - ${assistant.title}`,
+            assistantItemId: aiGenSlideId ? Number(aiGenSlideId) : null,
+            focusNote: aiGenFocus.trim() || undefined,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể tạo câu hỏi từ tài liệu bài giảng.');
+      }
+      const list = Array.isArray(data.questions) ? (data.questions as ParsedQuizDraft[]) : [];
+      setAiDrafts(list.map((q) => ({ ...q, selected: true })));
+    } catch (err: unknown) {
+      setAiGenError(err instanceof Error ? err.message : 'Lỗi kết nối AI tạo câu hỏi.');
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleDownloadTemplate = (format: 'csv' | 'json') => {
+    const content = format === 'csv' ? buildQuizTemplateCsv() : buildQuizTemplateJson();
+    const mime =
+      format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/json;charset=utf-8;';
+    const fileName =
+      format === 'csv' ? 'mau-cau-hoi-trac-nghiem.csv' : 'mau-cau-hoi-trac-nghiem.json';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+
+  const openImportModal = () => {
+    setImportFileName('');
+    setImportErrors([]);
+    setImportDrafts([]);
+    setImportServerError(null);
+    setImportOpen(true);
+  };
+
+  const handleImportFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportServerError(null);
+    setImportFileName(file.name);
+    try {
+      const text = await file.text();
+      const parsed = parseQuizImportContent(text, file.name, `Bộ đề ${assistant.title}`);
+      setImportErrors(parsed.errors);
+      setImportDrafts(parsed.questions.map((q) => ({ ...q, selected: true })));
+    } catch {
+      setImportErrors(['Không thể đọc nội dung tệp đã chọn.']);
+      setImportDrafts([]);
+    }
+  };
+
+  const handleBatchSaveQuestions = async (
+    drafts: Array<ParsedQuizDraft & { selected: boolean }>,
+    mode: 'ai' | 'import',
+  ) => {
+    const selected = drafts.filter((d) => d.selected);
+    if (selected.length === 0) return;
+
+    if (mode === 'ai') {
+      setAiSaving(true);
+      setAiGenError(null);
+    } else {
+      setImporting(true);
+      setImportServerError(null);
+    }
+
+    try {
+      const res = await authFetch(`/api/assistants/${assistant.id}/questions/import`, {
+        method: 'POST',
+        body: JSON.stringify({
+          questions: selected.map(({ selected: _s, ...rest }) => rest),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể lưu danh sách câu hỏi.');
+      }
+      if (Array.isArray(data.questions)) {
+        setCallQuestions((prev) => [...prev, ...data.questions]);
+      }
+      if (mode === 'ai') {
+        setAiGenOpen(false);
+        setBankNotice(`AI đã tạo và lưu ${data.importedCount ?? selected.length} câu hỏi từ tài liệu.`);
+      } else {
+        setImportOpen(false);
+        setBankNotice(`Đã nhập ${data.importedCount ?? selected.length} câu hỏi từ tệp ${importFileName}.`);
+      }
+      setTimeout(() => setBankNotice(null), 5000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Lỗi lưu câu hỏi.';
+      if (mode === 'ai') setAiGenError(msg);
+      else setImportServerError(msg);
+    } finally {
+      if (mode === 'ai') setAiSaving(false);
+      else setImporting(false);
     }
   };
 
@@ -1294,15 +1455,46 @@ export function ExerciseModal({
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              onClick={openCreateQuestionModal}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Thêm câu hỏi</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openAiGenModal}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-purple-200 bg-purple-50 px-3.5 text-xs font-semibold text-purple-700 hover:bg-purple-100"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>Tạo câu hỏi AI</span>
+              </button>
+              <button
+                type="button"
+                onClick={openImportModal}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+              >
+                <Upload className="h-4 w-4" />
+                <span>Nhập từ file (Mẫu)</span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreateQuestionModal}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Thêm câu hỏi</span>
+              </button>
+            </div>
           </div>
+
+          {bankNotice && (
+            <div className="mx-6 mt-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+              <span>{bankNotice}</span>
+              <button
+                type="button"
+                onClick={() => setBankNotice(null)}
+                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto p-6">
             {filteredBankQuestions.length === 0 ? (
@@ -1543,6 +1735,428 @@ export function ExerciseModal({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* AI Generate Questions from Lecture Material Modal */}
+      {aiGenOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/55 p-4">
+          <form
+            onSubmit={handleGenerateAiQuestions}
+            className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-100 text-purple-700">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Tạo câu hỏi trắc nghiệm từ tài liệu bài giảng
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    AI đọc nội dung {slidesList.length} slide của &ldquo;{assistant.title}&rdquo; để sinh câu hỏi bám sát học liệu.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiGenOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 text-xs">
+              {aiGenError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 font-medium text-red-700">
+                  {aiGenError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Số câu hỏi</label>
+                  <select
+                    value={aiGenCount}
+                    onChange={(e) => setAiGenCount(Number(e.target.value))}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800"
+                  >
+                    <option value={3}>3 câu hỏi</option>
+                    <option value={5}>5 câu hỏi</option>
+                    <option value={8}>8 câu hỏi</option>
+                    <option value={10}>10 câu hỏi</option>
+                    <option value={15}>15 câu hỏi</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Mức độ</label>
+                  <select
+                    value={aiGenDifficulty}
+                    onChange={(e) =>
+                      setAiGenDifficulty(e.target.value as 'easy' | 'medium' | 'hard')
+                    }
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800"
+                  >
+                    <option value="easy">Cơ bản (Nhận biết)</option>
+                    <option value="medium">Trung bình (Thông hiểu)</option>
+                    <option value="hard">Nâng cao (Vận dụng)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Phạm vi slide</label>
+                  <select
+                    value={aiGenSlideId}
+                    onChange={(e) => setAiGenSlideId(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800"
+                  >
+                    <option value="">Toàn bộ bài giảng ({slidesList.length} slide)</option>
+                    {slidesList.map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        Slide {s.displayLabel}: {s.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Tên bộ đề</label>
+                  <input
+                    type="text"
+                    value={aiGenSetTitle}
+                    onChange={(e) => setAiGenSetTitle(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">
+                    Trọng tâm yêu cầu AI (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={aiGenFocus}
+                    onChange={(e) => setAiGenFocus(e.target.value)}
+                    placeholder="VD: Tập trung vào kiến trúc mô hình và ưu nhược điểm..."
+                    className="h-9 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {aiDrafts.length > 0 && (
+                <div className="space-y-3 border-t border-slate-200 pt-4">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-800">
+                      Xem trước {aiDrafts.filter((d) => d.selected).length}/{aiDrafts.length} câu hỏi AI đã sinh:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAiDrafts((prev) => {
+                          const allChecked = prev.every((x) => x.selected);
+                          return prev.map((x) => ({ ...x, selected: !allChecked }));
+                        })
+                      }
+                      className="font-semibold text-blue-600 hover:underline"
+                    >
+                      Chọn / Bỏ chọn tất cả
+                    </button>
+                  </div>
+                  <div className="space-y-2.5">
+                    {aiDrafts.map((q, idx) => (
+                      <label
+                        key={idx}
+                        className={`block cursor-pointer rounded-xl border p-3.5 transition-colors ${
+                          q.selected
+                            ? 'border-purple-300 bg-purple-50/40'
+                            : 'border-slate-200 bg-slate-50 opacity-60'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={q.selected}
+                            onChange={(e) =>
+                              setAiDrafts((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, selected: e.target.checked } : item,
+                                ),
+                              )
+                            }
+                            className="mt-0.5 h-4 w-4 rounded text-purple-600"
+                          />
+                          <div className="flex-1">
+                            <div className="font-bold text-slate-900">
+                              Câu {idx + 1}: {q.stem}
+                              {q.slideOrder && (
+                                <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                  Slide {q.slideOrder}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                              {q.options.map((o) => (
+                                <div
+                                  key={o.key}
+                                  className={`rounded border px-2 py-1 ${
+                                    q.correctOption === o.key
+                                      ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-900'
+                                      : 'border-slate-200 bg-white text-slate-700'
+                                  }`}
+                                >
+                                  {o.key}. {o.text}
+                                </div>
+                              ))}
+                            </div>
+                            {q.explanation && (
+                              <p className="mt-1.5 text-[11px] text-slate-500">
+                                <strong>Giải thích:</strong> {q.explanation}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-6 py-4">
+              <button
+                type="submit"
+                disabled={aiGenerating || aiSaving}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-700 disabled:opacity-60"
+              >
+                {aiGenerating ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Đang phân tích tài liệu...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{aiDrafts.length > 0 ? 'Sinh lại bộ khác' : 'Sinh câu hỏi bằng AI'}</span>
+                  </>
+                )}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAiGenOpen(false)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Đóng
+                </button>
+                {aiDrafts.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={aiSaving || aiDrafts.every((d) => !d.selected)}
+                    onClick={() => void handleBatchSaveQuestions(aiDrafts, 'ai')}
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {aiSaving
+                      ? 'Đang lưu...'
+                      : `Lưu ${aiDrafts.filter((d) => d.selected).length} câu vào ngân hàng`}
+                  </button>
+                )}
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Import Questions from File Modal + Standard Template */}
+      {importOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                  <FileSpreadsheet className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Nhập câu hỏi trắc nghiệm từ file (Quy chuẩn mẫu)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Hỗ trợ tệp CSV chuẩn Excel (UTF-8) hoặc JSON theo đúng mẫu cột bên dưới.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 text-xs">
+              {/* Template Standard Card */}
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-blue-900">Quy chuẩn các cột trong file mẫu</div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadTemplate('csv')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 font-semibold text-emerald-700 shadow-2xs ring-1 ring-emerald-200 hover:bg-emerald-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Tải file mẫu Excel (.csv)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadTemplate('json')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 font-semibold text-blue-700 shadow-2xs ring-1 ring-blue-200 hover:bg-blue-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Tải file mẫu (.json)</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-2.5 overflow-x-auto rounded-lg border border-blue-100 bg-white">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-50 font-bold text-slate-700">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Bo_de</th>
+                        <th className="px-2.5 py-1.5">Cau_hoi *</th>
+                        <th className="px-2.5 py-1.5">Dap_an_A..D *</th>
+                        <th className="px-2.5 py-1.5">Dap_an_dung *</th>
+                        <th className="px-2.5 py-1.5">Giai_thich</th>
+                        <th className="px-2.5 py-1.5">Thu_tu_slide</th>
+                      </tr>
+                    </thead>
+                    <tbody className="text-slate-600">
+                      <tr className="border-t border-slate-100">
+                        <td className="px-2.5 py-1.5">Bộ đề Chương 1</td>
+                        <td className="px-2.5 py-1.5">Nội dung câu hỏi...</td>
+                        <td className="px-2.5 py-1.5">Đủ 4 cột A, B, C, D</td>
+                        <td className="px-2.5 py-1.5 font-mono font-bold text-emerald-700">A / B / C / D</td>
+                        <td className="px-2.5 py-1.5">Lý do đáp án đúng</td>
+                        <td className="px-2.5 py-1.5 font-mono">1 (tùy chọn)</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Upload input */}
+              <div>
+                <label className="mb-1.5 block font-semibold text-slate-700">
+                  Chọn tệp câu hỏi (.csv hoặc .json)
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,.json"
+                  onChange={(e) => void handleImportFileSelected(e)}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-4 file:py-2 file:text-xs font-semibold file:text-emerald-700 hover:file:bg-emerald-100"
+                />
+                {importFileName && (
+                  <p className="mt-1 text-slate-500">Đã chọn tệp: {importFileName}</p>
+                )}
+              </div>
+
+              {importServerError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 font-medium text-red-700">
+                  {importServerError}
+                </div>
+              )}
+
+              {importErrors.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  <div className="font-bold">Các dòng có lỗi cần kiểm tra ({importErrors.length}):</div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {importErrors.slice(0, 8).map((err, i) => (
+                      <li key={i}>{err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {importDrafts.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between font-bold text-slate-800">
+                    <span>
+                      Xem trước {importDrafts.filter((d) => d.selected).length}/{importDrafts.length} câu hỏi hợp lệ:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setImportDrafts((prev) => {
+                          const allChecked = prev.every((x) => x.selected);
+                          return prev.map((x) => ({ ...x, selected: !allChecked }));
+                        })
+                      }
+                      className="font-semibold text-blue-600 hover:underline"
+                    >
+                      Chọn / Bỏ chọn tất cả
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {importDrafts.map((q, idx) => (
+                      <label
+                        key={idx}
+                        className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={q.selected}
+                          onChange={(e) =>
+                            setImportDrafts((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, selected: e.target.checked } : item,
+                              ),
+                            )
+                          }
+                          className="mt-0.5 h-4 w-4 rounded text-emerald-600"
+                        />
+                        <div className="flex-1">
+                          <div className="font-bold text-slate-900">
+                            {idx + 1}. {q.stem}
+                            <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-700">
+                              {q.questionSetTitle}
+                            </span>
+                            <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Đáp án: {q.correctOption}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[11px] text-slate-600">
+                            {q.options.map((o) => `${o.key}: ${o.text}`).join(' · ')}
+                          </div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={importing || importDrafts.every((d) => !d.selected)}
+                onClick={() => void handleBatchSaveQuestions(importDrafts, 'import')}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {importing
+                  ? 'Đang nhập...'
+                  : `Nhập ${importDrafts.filter((d) => d.selected).length} câu hỏi`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

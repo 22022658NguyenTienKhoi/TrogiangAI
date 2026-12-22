@@ -1165,7 +1165,14 @@ export function AssistantsListView({
   onOpenLecture: (assistant: AssistantItemSummary) => void;
   onOpenExercise: (assistant: AssistantItemSummary) => void;
   onOpenReading: (assistant: AssistantItemSummary) => void;
-  onCreateAssistant: (payload: { title: string; description: string }) => Promise<void>;
+  onCreateAssistant: (payload: {
+    title: string;
+    description: string;
+    fileName?: string;
+    fileSizeLabel?: string;
+    fileBase64?: string;
+    mimeType?: string;
+  }) => Promise<void>;
   onRenameAssistant: (assistantId: number, title: string, description: string) => Promise<void>;
   onDeleteAssistant: (assistantId: number) => Promise<void>;
   onSyncWithSource: () => Promise<{
@@ -1183,6 +1190,10 @@ export function AssistantsListView({
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [newFileName, setNewFileName] = useState('');
+  const [newFileSizeLabel, setNewFileSizeLabel] = useState('');
+  const [newFileBase64, setNewFileBase64] = useState<string | undefined>(undefined);
+  const [newFileMimeType, setNewFileMimeType] = useState<string | undefined>(undefined);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -1222,6 +1233,32 @@ export function AssistantsListView({
     }
   };
 
+  const handleNewAssistantFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCreateError(null);
+    if (file.size > 20 * 1024 * 1024) {
+      setCreateError('Tệp vượt quá dung lượng tối đa 20 MB.');
+      return;
+    }
+    setNewFileName(file.name);
+    setNewFileMimeType(file.type || 'application/octet-stream');
+    const mb = file.size / (1024 * 1024);
+    setNewFileSizeLabel(
+      mb >= 1 ? `${mb.toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`,
+    );
+    if (!newTitle) {
+      setNewTitle(file.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '));
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setNewFileBase64(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleCreateAssistant = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -1234,9 +1271,17 @@ export function AssistantsListView({
       await onCreateAssistant({
         title: newTitle.trim(),
         description: newDesc.trim() || newTitle.trim(),
+        fileName: newFileName || undefined,
+        fileSizeLabel: newFileSizeLabel || undefined,
+        fileBase64: newFileBase64,
+        mimeType: newFileMimeType,
       });
       setNewTitle('');
       setNewDesc('');
+      setNewFileName('');
+      setNewFileSizeLabel('');
+      setNewFileBase64(undefined);
+      setNewFileMimeType(undefined);
       setCreateOpen(false);
     } catch (err: unknown) {
       setCreateError(err instanceof Error ? err.message : 'Không thể tạo trợ giảng mới.');
@@ -1501,6 +1546,22 @@ export function AssistantsListView({
                   placeholder="VD: Triển khai hệ thống RAG thực tế..."
                   className="h-10 w-full rounded-lg border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
                 />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Tệp slide bài giảng (PDF, PPTX, ảnh — tùy chọn)
+                </label>
+                <input
+                  type="file"
+                  accept=".pdf,.pptx,.ppt,.txt,.md,.png,.jpg,.jpeg,.webp"
+                  onChange={handleNewAssistantFileChange}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3.5 file:py-2 file:text-xs font-semibold file:text-blue-700 hover:file:bg-blue-100"
+                />
+                {newFileName && (
+                  <p className="mt-1 text-xs text-emerald-700">
+                    Đã chọn: {newFileName} ({newFileSizeLabel}) — hệ thống sẽ tự tách thành từng slide khi tạo.
+                  </p>
+                )}
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
@@ -2574,11 +2635,12 @@ function UploadMaterialModal({
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Chọn tệp tài liệu (tối đa 20 MB) <span className="text-red-500">*</span>
+              Chọn tệp slide / tài liệu (PDF, PPTX, ảnh... tối đa 20 MB){' '}
+              <span className="text-red-500">*</span>
             </label>
             <input
               type="file"
-              accept=".pdf,.pptx,.docx,.doc,.txt,.md"
+              accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md,.png,.jpg,.jpeg,.webp"
               onChange={onFileChange}
               className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3.5 file:py-2 file:text-xs font-semibold file:text-blue-700 hover:file:bg-blue-100"
             />

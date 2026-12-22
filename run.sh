@@ -138,7 +138,7 @@ if [ -z "${GEMINI_API_KEY:-}" ] || [ "${GEMINI_API_KEY:-}" = "MY_GEMINI_API_KEY"
 fi
 
 # 4. Cai dat dependencies neu chua co hoac package.json moi hon node_modules
-if [ ! -d "node_modules/.bin" ] || [ ! -d "node_modules/react-is" ] || [ "package.json" -nt "node_modules" ]; then
+if [ ! -d "node_modules/.bin" ] || [ ! -d "node_modules/react-is" ] || [ ! -d "node_modules/pdfjs-dist" ] || [ "package.json" -nt "node_modules" ]; then
   echo "[INFO] Dang cai dat thu vien ($PKG_RUNNER install)..."
   if [ "$PKG_RUNNER" = "bun" ]; then
     bun install

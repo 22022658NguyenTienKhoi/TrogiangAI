@@ -486,7 +486,14 @@ export default function App() {
     }
   };
 
-  const handleCreateAssistant = async (payload: { title: string; description: string }) => {
+  const handleCreateAssistant = async (payload: {
+    title: string;
+    description: string;
+    fileName?: string;
+    fileSizeLabel?: string;
+    fileBase64?: string;
+    mimeType?: string;
+  }) => {
     if (!selectedCourse) return;
     const res = await authFetch(`/api/courses/${selectedCourse.id}/assistants`, {
       method: 'POST',
@@ -496,7 +503,10 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể tạo trợ giảng mới.');
     }
-    await loadCourseOverview(selectedCourse.id);
+    await Promise.all([
+      loadCourseOverview(selectedCourse.id),
+      ...(payload.fileBase64 ? [loadCourseMaterials(selectedCourse.id, 'ai')] : []),
+    ]);
   };
 
   const handleRenameAssistant = async (

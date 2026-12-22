@@ -48,7 +48,16 @@ export interface AssistantItemSummary {
 }
 
 export interface SlidePayload {
-  theme?: 'cover' | 'objectives' | 'callout' | 'architecture' | 'comparison' | 'code' | 'video';
+  theme?:
+    | 'cover'
+    | 'objectives'
+    | 'callout'
+    | 'architecture'
+    | 'comparison'
+    | 'code'
+    | 'video'
+    | 'pdf_page'
+    | 'image_slide';
   moduleTag?: string;
   sessionTag?: string;
   kicker?: string;
@@ -61,6 +70,12 @@ export interface SlidePayload {
   videoSubquote?: string;
   codeSnippet?: string;
   pageTag?: string;
+  materialId?: number;
+  pdfPage?: number;
+  totalPages?: number;
+  fileName?: string;
+  extractedText?: string;
+  preferPdfPreview?: boolean;
 }
 
 export interface LectureSlideItem {

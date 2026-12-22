@@ -4,7 +4,63 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-MODE="${1:-dev}" # dev | prod
+MODE="${1:-dev}" # dev | prod | deploy | start | bg | stop | status | logs
+PID_FILE="$ROOT_DIR/.trogiang.pid"
+PORT_FILE="$ROOT_DIR/.trogiang.port"
+LOG_FILE="$ROOT_DIR/trogiang.log"
+
+stop_background_server() {
+  if [ -f "$PID_FILE" ]; then
+    local old_pid
+    old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+      echo "[INFO] Dang dung server nen cu (PID: $old_pid)..."
+      kill "$old_pid" 2>/dev/null || true
+      for _ in $(seq 1 10); do
+        if ! kill -0 "$old_pid" 2>/dev/null; then
+          break
+        fi
+        sleep 0.5
+      done
+      if kill -0 "$old_pid" 2>/dev/null; then
+        kill -9 "$old_pid" 2>/dev/null || true
+      fi
+      echo "[OK] Da dung server nen."
+    else
+      echo "[INFO] Khong co server nen nao dang chay."
+    fi
+    rm -f "$PID_FILE" "$PORT_FILE"
+  else
+    echo "[INFO] Khong tim thay PID server nen."
+  fi
+}
+
+case "$MODE" in
+  stop)
+    stop_background_server
+    exit 0
+    ;;
+  status)
+    if [ -f "$PID_FILE" ]; then
+      CUR_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+      CUR_PORT="$(cat "$PORT_FILE" 2>/dev/null || echo 3000)"
+      if [ -n "$CUR_PID" ] && kill -0 "$CUR_PID" 2>/dev/null; then
+        echo "[OK] Server dang chay nen (PID: $CUR_PID) tai http://0.0.0.0:${CUR_PORT}"
+        exit 0
+      fi
+    fi
+    echo "[INFO] Server nen hien khong chay."
+    exit 1
+    ;;
+  logs)
+    if [ -f "$LOG_FILE" ]; then
+      tail -n 100 -f "$LOG_FILE"
+    else
+      echo "[INFO] Chua co file log ($LOG_FILE)."
+    fi
+    exit 0
+    ;;
+esac
 
 echo "=========================================="
 echo "  AI TRO GIANG - Khoi dong he thong ($MODE)"
@@ -60,6 +116,13 @@ update_env_var() {
   fi
 }
 
+# Neu dang deploy nen, dung ban cu truoc de giai phong cong
+if [ "$MODE" = "deploy" ] || [ "$MODE" = "start" ] || [ "$MODE" = "bg" ]; then
+  if [ -f "$PID_FILE" ]; then
+    stop_background_server
+  fi
+fi
+
 # 2. Tao va nap file .env
 if [ ! -f ".env" ]; then
   if [ -f ".env.example" ]; then
@@ -99,6 +162,7 @@ if [ -z "${SQL_HOST:-}" ] || { [ "${SQL_HOST:-}" = "127.0.0.1" ] && [ "${SQL_DB_
       echo "[INFO] Dang khoi dong PostgreSQL Docker tren cong $SQL_PORT..."
       docker run -d \
         --name trogiang-postgres \
+        --restart unless-stopped \
         -e POSTGRES_USER=postgres \
         -e POSTGRES_PASSWORD=postgres \
         -e POSTGRES_DB=trogiang_ai \
@@ -134,7 +198,7 @@ export SQL_ADMIN_USER="${SQL_ADMIN_USER:-${SQL_USER:-}}"
 export SQL_ADMIN_PASSWORD="${SQL_ADMIN_PASSWORD:-${SQL_PASSWORD:-}}"
 
 if [ -z "${GEMINI_API_KEY:-}" ] || [ "${GEMINI_API_KEY:-}" = "MY_GEMINI_API_KEY" ]; then
-  echo "[CANH BAO] GEMINI_API_KEY chua duoc dien trong .env (Chat AI va TTS se chua hoat dong cho den khi dien key)."
+  echo "[CANH BAO] GEMINI_API_KEY chua duoc dien trong .env (Chat AI, TTS va AI tao cau hoi se chua hoat dong cho den khi dien key)."
 fi
 
 # 4. Cai dat dependencies neu chua co hoac package.json moi hon node_modules
@@ -180,7 +244,36 @@ WEB_PORT="$(find_free_port "${PORT:-3000}" 3099)" || {
 }
 export PORT="$WEB_PORT"
 
-if [ "$MODE" = "prod" ]; then
+if [ "$MODE" = "deploy" ] || [ "$MODE" = "start" ] || [ "$MODE" = "bg" ]; then
+  echo "[INFO] Dang build frontend (vite build)..."
+  if [ "$PKG_RUNNER" = "bun" ]; then
+    bun run build
+    NODE_ENV=production PORT="$WEB_PORT" nohup bun run start > "$LOG_FILE" 2>&1 < /dev/null &
+  else
+    npm run build
+    NODE_ENV=production PORT="$WEB_PORT" nohup "$ROOT_DIR/node_modules/.bin/tsx" server.ts > "$LOG_FILE" 2>&1 < /dev/null &
+  fi
+  SERVER_PID=$!
+  echo "$SERVER_PID" > "$PID_FILE"
+  echo "$WEB_PORT" > "$PORT_FILE"
+
+  sleep 2
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "[LOI] Server bi dung dot ngot khi khoi dong. Log gan nhat:"
+    tail -n 30 "$LOG_FILE" || true
+    rm -f "$PID_FILE" "$PORT_FILE"
+    exit 1
+  fi
+
+  echo "=========================================="
+  echo "[OK] DA DEPLOY CHAY NEN THANH CONG!"
+  echo "     Dia chi : http://0.0.0.0:${WEB_PORT}"
+  echo "     PID     : ${SERVER_PID}"
+  echo "     Log     : ./run.sh logs"
+  echo "     Trang thai: ./run.sh status"
+  echo "     Dung lai  : ./run.sh stop"
+  echo "=========================================="
+elif [ "$MODE" = "prod" ]; then
   echo "[INFO] Dang build frontend (vite build)..."
   if [ "$PKG_RUNNER" = "bun" ]; then
     bun run build

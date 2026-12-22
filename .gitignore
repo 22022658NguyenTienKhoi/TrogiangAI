@@ -5,6 +5,8 @@ coverage/
 uploads/
 .DS_Store
 *.log
+.trogiang.pid
+.trogiang.port
 .env*
 !.env.example
 .agents/

@@ -363,7 +363,7 @@ export function Sidebar({
                 }`}
               >
                 <Bot className="h-4 w-4 shrink-0" />
-                <span className="truncate">Trợ giảng</span>
+                <span className="truncate">Bài học</span>
               </button>
 
               {isInstructor && (

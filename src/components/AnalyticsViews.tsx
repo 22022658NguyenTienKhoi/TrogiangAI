@@ -190,7 +190,7 @@ export function MonitoringDashboardView({
                   <th className="px-4 py-3">Họ và tên</th>
                   <th className="px-4 py-3">Email</th>
                   <th className="px-4 py-3">Lớp</th>
-                  <th className="px-4 py-3">Trợ giảng</th>
+                  <th className="px-4 py-3">Bài học</th>
                   {activeTab === 'self-study' ? (
                     <>
                       <th className="px-4 py-3 text-right">Số slide</th>
@@ -353,7 +353,7 @@ export function CourseAnalyticsView({
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5">
-            <h3 className="mb-4 text-sm font-bold text-slate-800">Tiến độ học theo trợ giảng</h3>
+            <h3 className="mb-4 text-sm font-bold text-slate-800">Tiến độ học theo bài học</h3>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={data.progressByAssistant} layout="vertical" margin={{ left: 20 }}>
@@ -427,13 +427,13 @@ export function CourseAnalyticsView({
         {/* Top scores table */}
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="border-b border-slate-100 px-5 py-3.5 text-sm font-bold text-slate-800">
-            Điểm cao nhất theo trợ giảng
+            Điểm cao nhất theo bài học
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                 <tr>
-                  <th className="px-4 py-3">Trợ giảng</th>
+                  <th className="px-4 py-3">Bài học</th>
                   <th className="px-4 py-3">Lớp</th>
                   <th className="px-4 py-3">Họ tên</th>
                   <th className="px-4 py-3">Email</th>

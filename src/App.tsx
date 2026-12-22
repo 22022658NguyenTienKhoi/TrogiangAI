@@ -505,7 +505,7 @@ export default function App() {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Không thể tạo trợ giảng mới.');
+      throw new Error(data.error || 'Không thể tạo bài học mới.');
     }
     await Promise.all([
       loadCourseOverview(selectedCourse.id),
@@ -740,7 +740,7 @@ export default function App() {
     );
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Không thể đồng bộ học liệu sang Trợ giảng.');
+      throw new Error(data.error || 'Không thể đồng bộ học liệu sang Bài học.');
     }
     await Promise.all([
       loadCourseMaterials(selectedCourse.id, 'source'),
@@ -765,7 +765,7 @@ export default function App() {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error || 'Không thể đồng bộ Học liệu gốc và Trợ giảng.');
+      throw new Error(data.error || 'Không thể đồng bộ Học liệu gốc và Bài học.');
     }
     await Promise.all([
       loadCourseMaterials(selectedCourse.id, 'source'),

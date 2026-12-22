@@ -87,7 +87,7 @@ export function ChatFeedbackView({
       <div className="border-b border-slate-200 bg-white px-6 py-4">
         <h2 className="text-xl font-bold text-slate-900">Phản hồi Chat AI</h2>
         <p className="mt-0.5 text-sm text-slate-500">
-          Xem và lọc phản hồi về câu trả lời AI trong Trợ giảng
+          Xem và lọc phản hồi về câu trả lời AI trong Bài học
         </p>
       </div>
 
@@ -112,13 +112,13 @@ export function ChatFeedbackView({
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-700">Trợ giảng</label>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">Bài học</label>
               <select
                 value={assistantFilter}
                 onChange={(e) => setAssistantFilter(e.target.value)}
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
               >
-                <option value="all">Tất cả trợ giảng</option>
+                <option value="all">Tất cả bài học</option>
                 {assistants.map((a) => (
                   <option key={a.id} value={String(a.id)}>
                     {a.title}
@@ -195,7 +195,7 @@ export function ChatFeedbackView({
                   <th className="px-4 py-3 whitespace-nowrap">Thời gian</th>
                   <th className="px-4 py-3 whitespace-nowrap">Người gửi</th>
                   <th className="px-4 py-3 whitespace-nowrap">Lớp</th>
-                  <th className="px-4 py-3 whitespace-nowrap">Trợ giảng</th>
+                  <th className="px-4 py-3 whitespace-nowrap">Bài học</th>
                   <th className="px-4 py-3 whitespace-nowrap">Slide</th>
                   <th className="px-4 py-3">Lý do</th>
                   <th className="px-4 py-3 whitespace-nowrap">Trạng thái</th>

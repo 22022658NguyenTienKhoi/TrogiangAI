@@ -338,7 +338,7 @@ export function CoursesCatalogView({
                 <div className="mt-5 flex items-center gap-6 border-t border-slate-100 pt-3.5 text-xs font-medium text-slate-600 tabular-nums">
                   <span className="flex items-center gap-1.5">
                     <Bot className="h-4 w-4 text-blue-600" />
-                    {course.assistantCount} Trợ giảng
+                    {course.assistantCount} Bài học
                   </span>
                   <span className="flex items-center gap-1.5">
                     <FileText className="h-4 w-4 text-indigo-600" />
@@ -492,7 +492,7 @@ export function CoursesCatalogView({
       {deletingCourse && (
         <ConfirmDeleteModal
           title="Xóa học phần"
-          message={`Bạn có chắc muốn xóa học phần "${deletingCourse.title}" (${deletingCourse.code})? Toàn bộ trợ giảng, học liệu và bảng điểm thuộc học phần này sẽ bị xóa vĩnh viễn.`}
+          message={`Bạn có chắc muốn xóa học phần "${deletingCourse.title}" (${deletingCourse.code})? Toàn bộ bài học, học liệu và bảng điểm thuộc học phần này sẽ bị xóa vĩnh viễn.`}
           deleting={deleting}
           onConfirm={handleConfirmDelete}
           onCancel={() => setDeletingCourse(null)}
@@ -1474,7 +1474,7 @@ export function AssistantsListView({
     e.preventDefault();
     setCreateError(null);
     if (!newTitle.trim()) {
-      setCreateError('Vui lòng nhập tên trợ giảng / bài học.');
+      setCreateError('Vui lòng nhập tên bài học.');
       return;
     }
     setCreating(true);
@@ -1495,7 +1495,7 @@ export function AssistantsListView({
       setNewFileMimeType(undefined);
       setCreateOpen(false);
     } catch (err: unknown) {
-      setCreateError(err instanceof Error ? err.message : 'Không thể tạo trợ giảng mới.');
+      setCreateError(err instanceof Error ? err.message : 'Không thể tạo bài học mới.');
     } finally {
       setCreating(false);
     }
@@ -1518,7 +1518,7 @@ export function AssistantsListView({
     try {
       const res = await onSyncWithSource();
       setSyncNotice(
-        `Đã đồng bộ 2 chiều: +${res.createdAssistantsCount} Trợ giảng mới, cập nhật ${res.updatedAssistantsCount} mục, +${res.createdSourceMaterialsCount} Học liệu gốc.`,
+        `Đã đồng bộ 2 chiều: +${res.createdAssistantsCount} Bài học mới, cập nhật ${res.updatedAssistantsCount} mục, +${res.createdSourceMaterialsCount} Học liệu gốc.`,
       );
     } catch (err: unknown) {
       setSyncNotice(err instanceof Error ? err.message : 'Đồng bộ thất bại.');
@@ -1553,7 +1553,7 @@ export function AssistantsListView({
               className="flex h-10 items-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
-              <span>Thêm trợ giảng</span>
+              <span>Thêm bài học</span>
             </button>
             <button
               type="button"
@@ -1655,7 +1655,7 @@ export function AssistantsListView({
                               type="button"
                               onClick={() => startEdit(a)}
                               className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-blue-600"
-                              title="Chỉnh sửa tên trợ giảng"
+                              title="Chỉnh sửa tên bài học"
                               aria-label={`Chỉnh sửa ${a.title}`}
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -1664,7 +1664,7 @@ export function AssistantsListView({
                               type="button"
                               onClick={() => setDeletingAssistant(a)}
                               className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                              title="Xóa trợ giảng"
+                              title="Xóa bài học"
                               aria-label={`Xóa ${a.title}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1718,7 +1718,7 @@ export function AssistantsListView({
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-900">Thêm Trợ giảng mới</h3>
+              <h3 className="text-base font-bold text-slate-900">Thêm bài học mới</h3>
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
@@ -1735,7 +1735,7 @@ export function AssistantsListView({
               )}
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  Tên trợ giảng / bài học <span className="text-red-500">*</span>
+                  Tên bài học <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -1788,7 +1788,7 @@ export function AssistantsListView({
                 disabled={creating}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
-                {creating ? 'Đang tạo...' : 'Tạo trợ giảng'}
+                {creating ? 'Đang tạo...' : 'Tạo bài học'}
               </button>
             </div>
           </form>
@@ -1797,8 +1797,8 @@ export function AssistantsListView({
 
       {deletingAssistant && (
         <ConfirmDeleteModal
-          title="Xóa trợ giảng"
-          message={`Bạn có chắc muốn xóa trợ giảng "${deletingAssistant.title}"? Toàn bộ slide bài giảng, câu hỏi và lượt làm bài thuộc trợ giảng này sẽ bị xóa.`}
+          title="Xóa bài học"
+          message={`Bạn có chắc muốn xóa bài học "${deletingAssistant.title}"? Toàn bộ slide bài giảng, câu hỏi và lượt làm bài thuộc bài học này sẽ bị xóa.`}
           deleting={deletingBusy}
           onConfirm={handleConfirmDelete}
           onCancel={() => setDeletingAssistant(null)}
@@ -2163,7 +2163,7 @@ export function MaterialsView({
           autoSyncAssistant: kind === 'ai' ? true : autoSyncAssistant,
         });
         if (kind === 'source' && autoSyncAssistant) {
-          setSyncNotice('Đã tải lên Học liệu gốc và tự động đồng bộ sang danh sách Trợ giảng.');
+          setSyncNotice('Đã tải lên Học liệu gốc và tự động đồng bộ sang danh sách Bài học.');
         }
       }
       setTitle('');
@@ -2202,8 +2202,8 @@ export function MaterialsView({
       const res = await onSyncSingleMaterial(materialId);
       setSyncNotice(
         res.created
-          ? `Đã tạo và đồng bộ Trợ giảng "${res.assistantTitle}".`
-          : `Đã cập nhật đồng bộ Trợ giảng "${res.assistantTitle}".`,
+          ? `Đã tạo và đồng bộ Bài học "${res.assistantTitle}".`
+          : `Đã cập nhật đồng bộ Bài học "${res.assistantTitle}".`,
       );
       if (selectedMaterial?.id === materialId) {
         setSelectedMaterial(null);
@@ -2221,7 +2221,7 @@ export function MaterialsView({
     try {
       const res = await onSyncAllWithAssistants('both');
       setSyncNotice(
-        `Đã đồng bộ 2 chiều: +${res.createdAssistantsCount} Trợ giảng mới, cập nhật ${res.updatedAssistantsCount} mục, +${res.createdSourceMaterialsCount} Học liệu gốc.`,
+        `Đã đồng bộ 2 chiều: +${res.createdAssistantsCount} Bài học mới, cập nhật ${res.updatedAssistantsCount} mục, +${res.createdSourceMaterialsCount} Học liệu gốc.`,
       );
     } catch (err: unknown) {
       setSyncNotice(err instanceof Error ? err.message : 'Không thể đồng bộ dữ liệu.');
@@ -2294,7 +2294,7 @@ export function MaterialsView({
                     <td className="px-4 py-3">
                       <span className="inline-flex items-center rounded bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
                         {selectedMaterial.linkedAssistantId
-                          ? 'Đã đồng bộ Trợ giảng'
+                          ? 'Đã đồng bộ Bài học'
                           : selectedMaterial.ingestionStatus === 'uploaded'
                             ? 'Đã tải lên'
                             : selectedMaterial.ingestionStatus === 'processing'
@@ -2312,8 +2312,8 @@ export function MaterialsView({
             <Info className="h-4 w-4 shrink-0" />
             <span>
               {selectedMaterial.linkedAssistantId
-                ? `Học liệu này đã liên kết với Trợ giảng "${selectedMaterial.linkedAssistantTitle}".`
-                : 'Nhấn "Đồng bộ sang Trợ giảng" để chuyển hóa học liệu này thành bài giảng tương tác và bài tập AI.'}
+                ? `Học liệu này đã liên kết với Bài học "${selectedMaterial.linkedAssistantTitle}".`
+                : 'Nhấn "Đồng bộ sang Bài học" để chuyển hóa học liệu này thành bài giảng tương tác và bài tập AI.'}
             </span>
           </div>
         </div>
@@ -2338,7 +2338,7 @@ export function MaterialsView({
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
             >
-              <span>Mở Trợ giảng</span>
+              <span>Mở Bài học</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           )}
@@ -2371,8 +2371,8 @@ export function MaterialsView({
                 />
                 <span>
                   {selectedMaterial.linkedAssistantId
-                    ? 'Cập nhật đồng bộ Trợ giảng'
-                    : 'Đồng bộ sang Trợ giảng'}
+                    ? 'Cập nhật đồng bộ Bài học'
+                    : 'Đồng bộ sang Bài học'}
                 </span>
               </button>
             </>
@@ -2415,7 +2415,7 @@ export function MaterialsView({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
-                <span>{syncingAll ? 'Đang đồng bộ...' : 'Đồng bộ với Trợ giảng'}</span>
+                <span>{syncingAll ? 'Đang đồng bộ...' : 'Đồng bộ với Bài học'}</span>
               </button>
               <button
                 type="button"
@@ -2456,7 +2456,7 @@ export function MaterialsView({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin' : ''}`} />
-                  <span>Đồng bộ danh sách từ Trợ giảng hiện có</span>
+                  <span>Đồng bộ danh sách từ Bài học hiện có</span>
                 </button>
               )}
             </div>
@@ -2479,7 +2479,7 @@ export function MaterialsView({
                           m.linkedAssistantId ? 'text-emerald-600' : 'text-amber-600'
                         }`}
                       >
-                        · {m.linkedAssistantId ? 'Đã đồng bộ Trợ giảng' : 'Chưa đồng bộ'}
+                        · {m.linkedAssistantId ? 'Đã đồng bộ Bài học' : 'Chưa đồng bộ'}
                       </span>
                     </div>
                     {m.description && (
@@ -2510,14 +2510,14 @@ export function MaterialsView({
                           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white"
                         >
                           <Bot className="h-3.5 w-3.5" />
-                          <span>Xem Trợ giảng</span>
+                          <span>Xem Bài học</span>
                         </button>
                         {isInstructor && (
                           <button
                             type="button"
                             disabled={syncingId === m.id}
                             onClick={() => void handleSyncSingle(m.id)}
-                            title="Cập nhật lại sang Trợ giảng"
+                            title="Cập nhật lại sang Bài học"
                             className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                           >
                             <RefreshCw
@@ -2539,7 +2539,7 @@ export function MaterialsView({
                             className={`h-3.5 w-3.5 ${syncingId === m.id ? 'animate-spin' : ''}`}
                           />
                           <span>
-                            {syncingId === m.id ? 'Đang đồng bộ...' : 'Đồng bộ sang Trợ giảng'}
+                            {syncingId === m.id ? 'Đang đồng bộ...' : 'Đồng bộ sang Bài học'}
                           </span>
                         </button>
                       )
@@ -2679,7 +2679,7 @@ export function MaterialsView({
                   <div className="flex items-center gap-2">
                     {m.linkedAssistantId && (
                       <span className="text-xs font-medium text-emerald-600">
-                        Đã liên kết Trợ giảng
+                        Đã liên kết Bài học
                       </span>
                     )}
                     {isInstructor && (
@@ -2878,7 +2878,7 @@ function UploadMaterialModal({
                   className="mt-0.5 h-4 w-4 rounded text-blue-600"
                 />
                 <span>
-                  <strong>Tự động đồng bộ sang Trợ giảng</strong> ngay sau khi tải lên (khởi tạo bài
+                  <strong>Tự động đồng bộ sang Bài học</strong> ngay sau khi tải lên (khởi tạo bài
                   giảng tương tác, bài đọc và câu hỏi mẫu).
                 </span>
               </label>
@@ -2886,8 +2886,8 @@ function UploadMaterialModal({
               <div className="flex items-center gap-2.5 rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-3 text-xs text-blue-700">
                 <Info className="h-4 w-4 shrink-0" />
                 <span>
-                  Học liệu AI sau khi tải lên sẽ tự động khởi tạo một Trợ giảng mới trong danh sách
-                  bài học của học phần.
+                  Học liệu AI sau khi tải lên sẽ tự động khởi tạo một Bài học mới trong danh sách
+                  của học phần.
                 </span>
               </div>
             ))}

@@ -140,9 +140,18 @@ set -a
 source .env
 set +a
 
-# 3. Neu chua cau hinh SQL_HOST (hoac container trogiang-postgres truoc do bi dung/loi), tu dong khoi tao PostgreSQL bang Docker tren cong trong
+# 3. Neu chua cau hinh SQL_HOST (hoac dang dung PostgreSQL Docker trogiang_ai nhung container chua chay), tu dong khoi dong/tao lai
 EXISTING_STATE="$(docker inspect -f '{{.State.Running}}' trogiang-postgres 2>/dev/null || true)"
-if [ -z "${SQL_HOST:-}" ] || { [ "${SQL_HOST:-}" = "127.0.0.1" ] && [ "${SQL_DB_NAME:-}" = "trogiang_ai" ] && [ "$EXISTING_STATE" = "false" ]; }; then
+NEED_LOCAL_DOCKER_PG=0
+if [ -z "${SQL_HOST:-}" ]; then
+  NEED_LOCAL_DOCKER_PG=1
+elif [ "${SQL_HOST:-}" = "127.0.0.1" ] && [ "${SQL_DB_NAME:-}" = "trogiang_ai" ]; then
+  if [ "$EXISTING_STATE" = "false" ] || { [ -z "$EXISTING_STATE" ] && ! is_port_busy "${SQL_PORT:-5432}"; }; then
+    NEED_LOCAL_DOCKER_PG=1
+  fi
+fi
+
+if [ "$NEED_LOCAL_DOCKER_PG" -eq 1 ]; then
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     echo "[INFO] Dang kiem tra PostgreSQL Docker cho TrogiangAI..."
 
@@ -150,11 +159,13 @@ if [ -z "${SQL_HOST:-}" ] || { [ "${SQL_HOST:-}" = "127.0.0.1" ] && [ "${SQL_DB_
       MAPPED_PORT="$(docker port trogiang-postgres 5432/tcp 2>/dev/null | head -n1 | awk -F: '{print $NF}')"
       SQL_PORT="${MAPPED_PORT:-5432}"
       echo "[OK] Su dung container trogiang-postgres dang chay tren cong $SQL_PORT"
+    elif [ "$EXISTING_STATE" = "false" ]; then
+      echo "[INFO] Dang khoi dong lai container trogiang-postgres..."
+      docker start trogiang-postgres >/dev/null
+      MAPPED_PORT="$(docker port trogiang-postgres 5432/tcp 2>/dev/null | head -n1 | awk -F: '{print $NF}')"
+      SQL_PORT="${MAPPED_PORT:-${SQL_PORT:-5433}}"
+      echo "[OK] Da bat lai container trogiang-postgres tren cong $SQL_PORT"
     else
-      if [ -n "$EXISTING_STATE" ]; then
-        docker rm -f trogiang-postgres >/dev/null 2>&1 || true
-      fi
-
       SQL_PORT="$(find_free_port "${SQL_PORT:-5432}" 5499)" || {
         echo "[LOI] Khong tim thay cong trong tu 5432 den 5499 cho PostgreSQL."
         exit 1
@@ -167,6 +178,7 @@ if [ -z "${SQL_HOST:-}" ] || { [ "${SQL_HOST:-}" = "127.0.0.1" ] && [ "${SQL_DB_
         -e POSTGRES_USER=postgres \
         -e POSTGRES_PASSWORD=postgres \
         -e POSTGRES_DB=trogiang_ai \
+        -v trogiang_pgdata:/var/lib/postgresql/data \
         -p "127.0.0.1:${SQL_PORT}:5432" \
         postgres:16-alpine >/dev/null
     fi

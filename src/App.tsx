@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Loader2, Menu } from 'lucide-react';
 import {
@@ -85,6 +85,91 @@ export default function App() {
     autoTrack: boolean;
     strictQuizTab: boolean;
   }>({ autoTrack: true, strictQuizTab: true });
+
+  const coursesRef = useRef<CourseItem[]>([]);
+  const assistantsRef = useRef<AssistantItemSummary[]>([]);
+  coursesRef.current = courses;
+  assistantsRef.current = assistants;
+
+  const pushNavHistory = useCallback(
+    (next: {
+      globalRoute: GlobalRoute;
+      course: CourseItem | null;
+      courseRoute: CourseRoute;
+      modal?: 'lecture' | 'exercise' | 'reading' | null;
+      assistant?: AssistantItemSummary | null;
+    }) => {
+      const hash = next.course
+        ? `#/course/${next.course.id}/${next.courseRoute}${
+            next.modal && next.assistant ? `?${next.modal}=${next.assistant.id}` : ''
+          }`
+        : `#/${next.globalRoute}`;
+      const state = {
+        globalRoute: next.globalRoute,
+        course: next.course,
+        courseRoute: next.courseRoute,
+        modal: next.modal ?? null,
+        assistant: next.assistant ?? null,
+      };
+      window.history.pushState(state, '', hash);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const handlePopState = (e: PopStateEvent) => {
+      const st = e.state as {
+        globalRoute?: GlobalRoute;
+        course?: CourseItem | null;
+        courseRoute?: CourseRoute;
+        modal?: 'lecture' | 'exercise' | 'reading' | null;
+        assistant?: AssistantItemSummary | null;
+      } | null;
+
+      if (!st) {
+        setLectureAssistant(null);
+        setExerciseAssistant(null);
+        setReadingAssistant(null);
+        setSelectedCourse(null);
+        setGlobalRoute('courses');
+        return;
+      }
+
+      const nextCourse = st.course
+        ? (coursesRef.current.find((c) => c.id === st.course!.id) ?? st.course)
+        : null;
+      setSelectedCourse(nextCourse);
+      setGlobalRoute(st.globalRoute ?? 'courses');
+      setCourseRoute(st.courseRoute ?? 'assistants');
+
+      const resolvedAsst = st.assistant
+        ? (assistantsRef.current.find((a) => a.id === st.assistant!.id) ?? st.assistant)
+        : null;
+      setLectureAssistant(st.modal === 'lecture' ? resolvedAsst : null);
+      setExerciseAssistant(st.modal === 'exercise' ? resolvedAsst : null);
+      setReadingAssistant(st.modal === 'reading' ? resolvedAsst : null);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (!appUser) return;
+    if (!window.history.state) {
+      window.history.replaceState(
+        {
+          globalRoute,
+          course: selectedCourse,
+          courseRoute,
+          modal: null,
+          assistant: null,
+        },
+        '',
+        selectedCourse ? `#/course/${selectedCourse.id}/${courseRoute}` : `#/${globalRoute}`,
+      );
+    }
+  }, [appUser]);
 
   // Load persisted assistant settings when selectedCourse changes
   useEffect(() => {
@@ -320,6 +405,7 @@ export default function App() {
     setCourseRoute('assistants');
     setSelectedGradeClassId(null);
     setGrades([]);
+    pushNavHistory({ globalRoute, course, courseRoute: 'assistants' });
   };
 
   const handleLoadClassStudents = useCallback(async (classId: number): Promise<ClassStudent[]> => {
@@ -817,15 +903,20 @@ export default function App() {
           setSelectedCourse(null);
           setGlobalRoute(route);
           setMobileSidebarOpen(false);
+          pushNavHistory({ globalRoute: route, course: null, courseRoute: 'assistants' });
         }}
         onSelectCourseRoute={(route) => {
           setCourseRoute(route);
           setMobileSidebarOpen(false);
+          if (selectedCourse) {
+            pushNavHistory({ globalRoute, course: selectedCourse, courseRoute: route });
+          }
         }}
         onBackToCourses={() => {
           setSelectedCourse(null);
           setGlobalRoute('courses');
           setMobileSidebarOpen(false);
+          pushNavHistory({ globalRoute: 'courses', course: null, courseRoute: 'assistants' });
         }}
         onSwitchRole={handleSwitchRole}
         onUpdateProfile={handleUpdateProfile}
@@ -906,9 +997,42 @@ export default function App() {
                   userRole={appUser.activeRole}
                   settings={assistantSettings}
                   onSaveSettings={handleSaveAssistantSettings}
-                  onOpenLecture={(a) => setLectureAssistant(a)}
-                  onOpenExercise={(a) => setExerciseAssistant(a)}
-                  onOpenReading={(a) => setReadingAssistant(a)}
+                  onOpenLecture={(a) => {
+                    setLectureAssistant(a);
+                    if (selectedCourse) {
+                      pushNavHistory({
+                        globalRoute,
+                        course: selectedCourse,
+                        courseRoute,
+                        modal: 'lecture',
+                        assistant: a,
+                      });
+                    }
+                  }}
+                  onOpenExercise={(a) => {
+                    setExerciseAssistant(a);
+                    if (selectedCourse) {
+                      pushNavHistory({
+                        globalRoute,
+                        course: selectedCourse,
+                        courseRoute,
+                        modal: 'exercise',
+                        assistant: a,
+                      });
+                    }
+                  }}
+                  onOpenReading={(a) => {
+                    setReadingAssistant(a);
+                    if (selectedCourse) {
+                      pushNavHistory({
+                        globalRoute,
+                        course: selectedCourse,
+                        courseRoute,
+                        modal: 'reading',
+                        assistant: a,
+                      });
+                    }
+                  }}
                   onCreateAssistant={handleCreateAssistant}
                   onRenameAssistant={handleRenameAssistant}
                   onDeleteAssistant={handleDeleteAssistant}
@@ -994,7 +1118,10 @@ export default function App() {
           classes={courseClasses.length > 0 ? courseClasses : classes}
           userRole={appUser.activeRole}
           autoTrack={assistantSettings.autoTrack}
-          onClose={() => setLectureAssistant(null)}
+          onClose={() => {
+            if (window.history.state?.modal === 'lecture') window.history.back();
+            else setLectureAssistant(null);
+          }}
           onLoadClassStudents={handleLoadClassStudents}
         />
       )}
@@ -1005,7 +1132,10 @@ export default function App() {
           classes={courseClasses.length > 0 ? courseClasses : classes}
           userRole={appUser.activeRole}
           strictQuizTab={assistantSettings.strictQuizTab}
-          onClose={() => setExerciseAssistant(null)}
+          onClose={() => {
+            if (window.history.state?.modal === 'exercise') window.history.back();
+            else setExerciseAssistant(null);
+          }}
           onLoadClassStudents={handleLoadClassStudents}
         />
       )}
@@ -1014,7 +1144,10 @@ export default function App() {
         <ReadingMaterialModal
           assistant={readingAssistant}
           userRole={appUser.activeRole}
-          onClose={() => setReadingAssistant(null)}
+          onClose={() => {
+            if (window.history.state?.modal === 'reading') window.history.back();
+            else setReadingAssistant(null);
+          }}
           onSaveReading={handleSaveReading}
         />
       )}
